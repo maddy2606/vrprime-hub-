@@ -1,6 +1,6 @@
 import assert from "node:assert/strict";
 import { test } from "node:test";
-import { clearShortCache, shortCache, shortCacheSize } from "./short-cache.ts";
+import { clearShortCache, isErrorResult, shortCache, shortCacheSize } from "./short-cache.ts";
 
 test("a second call within the lifetime gets the stored promise, after it loads again", async () => {
   clearShortCache();
@@ -26,6 +26,29 @@ test("a rejected load is removed at once, so the next call tries again", async (
   await new Promise((r) => setTimeout(r, 0));
   assert.equal(shortCacheSize(), 0);
   assert.equal(await shortCache("u1:bad:[]", 30_000, () => Promise.resolve("ok")), "ok");
+});
+
+test("an answer carrying a database error is not kept, so Try again asks the database again", async () => {
+  clearShortCache();
+  const failed = { data: null, error: { code: "57014", message: "canceling statement due to statement timeout" } };
+  assert.deepEqual(await shortCache("u1:rpc:[]", 30_000, () => Promise.resolve(failed)), failed);
+  await new Promise((r) => setTimeout(r, 0));
+  assert.equal(shortCacheSize(), 0);
+  const good = { data: [1], error: null };
+  assert.deepEqual(await shortCache("u1:rpc:[]", 30_000, () => Promise.resolve(good)), good);
+  await new Promise((r) => setTimeout(r, 0));
+  assert.equal(shortCacheSize(), 1);
+  // A good answer is kept as before.
+  assert.deepEqual(await shortCache("u1:rpc:[]", 30_000, () => Promise.resolve({ data: [2], error: null })), good);
+});
+
+test("isErrorResult: only a non-empty error counts", () => {
+  assert.equal(isErrorResult({ data: null, error: { message: "x" } }), true);
+  assert.equal(isErrorResult({ data: [], error: null }), false);
+  assert.equal(isErrorResult({ error: undefined }), false);
+  assert.equal(isErrorResult([1, 2]), false);
+  assert.equal(isErrorResult(null), false);
+  assert.equal(isErrorResult("text"), false);
 });
 
 test("never holds more than 500 keys, dropping the oldest", async () => {

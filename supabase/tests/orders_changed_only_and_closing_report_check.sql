@@ -1,4 +1,4 @@
--- Check for supabase/proposals/20261116130000_orders_changed_only_and_closing_report.sql.
+-- Check for supabase/migrations/20261202083000_orders_changed_only_and_closing_report.sql.
 --
 -- A. Order syncs write only changed lines. Runs the same order-sync input through the OLD logic (the live functions
 --    before the change, copied below into pg_temp) and the NEW logic (public.orders_apply_page / orders_run_finish with
@@ -24,7 +24,7 @@
 -- Needs a database with the proposal applied: a TEST database, never the live one. Everything is in one transaction
 -- that is rolled back. Do not run it in the first 3 minutes after midnight IST (check 9 needs lines after midnight).
 --
---   psql "$TEST_DATABASE_URL" -f supabase/proposals/20261116130000_orders_changed_only_and_closing_report.sql
+--   psql "$TEST_DATABASE_URL" -f supabase/migrations/20261202083000_orders_changed_only_and_closing_report.sql
 --   psql "$TEST_DATABASE_URL" -f supabase/tests/orders_changed_only_and_closing_report_check.sql
 
 begin;

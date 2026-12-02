@@ -1,6 +1,6 @@
 -- Order syncs write only changed lines, and the closing report counts today's handovers.
--- PROPOSAL: kept out of supabase/migrations so `supabase db push` does not apply it. Approved on 16 Nov 2026; to be
--- tested on a Postgres 17 test database first, and deployed only once the nightly backup works and has been restored.
+-- Approved on 16 Nov 2026 and 2 Dec 2026. Tested on 2 Dec 2026 on a Postgres 17 copy of the database (the 14 Nov dump
+-- plus every migration since, functions checked identical to live): all checks in the test file passed.
 --
 -- A. Order syncs write only the lines whose values changed.
 --    Until now every run rewrote every line it read (3,700-4,800 per pending run), changed or not, because the upsert
@@ -28,7 +28,7 @@
 --       from the same columns, so it follows.
 --
 -- Nothing is deleted. orders_run_finish keeps its existing retention lines unchanged (they are a separate question).
--- Undo: supabase/proposals/20261116130000_orders_changed_only_and_closing_report.rollback.sql
+-- Undo: supabase/proposals/20261202083000_orders_changed_only_and_closing_report.rollback.sql
 -- Test: supabase/tests/orders_changed_only_and_closing_report_check.sql
 
 

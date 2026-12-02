@@ -1,4 +1,4 @@
--- ROLLBACK for supabase/proposals/20261116130000_orders_changed_only_and_closing_report.sql.
+-- ROLLBACK for supabase/migrations/20261202083000_orders_changed_only_and_closing_report.sql.
 -- The live definitions of orders_apply_page, orders_run_finish and private.closing_report as read from the database
 -- on 16 Nov 2026, before the change, plus removing the unlogged table the change adds. Running this puts the order sync
 -- and the closing report back exactly as they were.

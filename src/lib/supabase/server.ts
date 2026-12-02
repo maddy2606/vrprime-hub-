@@ -2,6 +2,7 @@ import "server-only";
 import { createServerClient } from "@supabase/ssr";
 import { cookies } from "next/headers";
 import type { Database } from "@/lib/types";
+import { limitedFetch } from "@/server/db-limit";
 import { supabaseEnv } from "./env";
 
 /** Supabase client that acts as the signed-in user, so RLS applies. */
@@ -9,6 +10,8 @@ export async function createClient() {
   const cookieStore = await cookies();
   const { url, key } = supabaseEnv();
   return createServerClient<Database>(url, key, {
+    // Waits for a free slot when the page has capped its simultaneous database calls (src/server/db-limit.ts).
+    global: { fetch: limitedFetch },
     cookies: {
       getAll: () => cookieStore.getAll(),
       setAll: (toSet) => {

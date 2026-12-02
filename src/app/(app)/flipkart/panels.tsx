@@ -23,6 +23,7 @@ import { formatDate, todayIST } from "@/lib/format";
 import { SELLER_HUB } from "@/lib/seller-hub";
 import { isViewKey } from "@/lib/stock-views";
 import { createClient } from "@/lib/supabase/server";
+import { limitDbCalls } from "@/server/db-limit";
 import { loadFlags } from "@/server/money-data";
 import { isMoneyEnabled } from "@/server/money-flag";
 import type { SessionUser } from "@/lib/types";
@@ -67,6 +68,8 @@ function one(value: string | string[] | undefined): string {
 // --- Needs action --------------------------------------------------------------------------------------------
 
 export async function NeedsPanel({ user }: { user: SessionUser }) {
+  // At most 4 database calls at once (src/server/db-limit.ts).
+  await limitDbCalls(4);
   const supabase = await createClient();
   const staff = canSeePrices(user);
   const now = new Date();

@@ -9,6 +9,8 @@ const file = process.argv[2];
 if (!file) throw new Error("usage: node scripts/master-sku-seed.mjs <csv>");
 const { rows, errors } = parseMasterCsv(readFileSync(file, "utf8"));
 if (errors.length) throw new Error(errors.join("\n"));
+// The parser also accepts lines that only name a product (the Download CSV writes them); a seed needs both columns.
+if (rows.some((r) => !r.master || r.sku.trim() === "")) throw new Error("every line of a seed file needs master_name and channel_sku");
 
 const q = (s) => `'${s.replace(/'/g, "''")}'`;
 const names = [...new Set(rows.map((r) => r.master))];

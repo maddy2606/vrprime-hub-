@@ -8,11 +8,11 @@ import { useToast } from "@/components/toast";
 import { buttonClass, Chip, EmptyState } from "@/components/ui";
 import { downloadCsv, toCsv } from "@/lib/csv";
 import { formatNumber } from "@/lib/format";
-import { masterLookup, parseMasterTable, suggestMaster, type MasterRow } from "@/lib/master-csv";
+import { MASTER_CSV_HEADERS, masterExportRows, masterLookup, masterPlanSummary, parseMasterTable, suggestMaster, type MasterRow, type MasterUploadPlan } from "@/lib/master-csv";
 import { readTable } from "@/lib/read-table";
 import type { ActionResult } from "@/lib/types";
 import { createMaster, excludeSku, importMasters, linkSku, restoreSku, setKit, unlinkSku } from "@/server/actions/masters";
-import { uploadMasterSkus } from "@/server/actions/settings";
+import { confirmMasterSkus, previewMasterSkus } from "@/server/actions/settings";
 
 type Product = { id: string; code: string | null; name: string; kit: { partId: string; qty: number }[] };
 type Link = { sku: string; masterId: string; units: number };
@@ -40,6 +40,8 @@ export function MastersTab({ products, links, removed, listings, sold, canReplac
   const masterListId = useId();
   const importRef = useRef<HTMLInputElement>(null);
   const uploadRef = useRef<HTMLInputElement>(null);
+  // Upload CSV, step 1 done: the file as read, and what the database says it would change. Nothing is saved yet.
+  const [preview, setPreview] = useState<{ file: string; csv: string; plan: MasterUploadPlan } | null>(null);
 
   const byId = useMemo(() => new Map(products.map((p) => [p.id, p])), [products]);
   const rows: MasterRow[] = useMemo(
@@ -83,18 +85,9 @@ export function MastersTab({ products, links, removed, listings, sold, canReplac
       }
     });
 
-  const exportCsv = () =>
-    downloadCsv(
-      "vrprime-master-skus.csv",
-      toCsv(
-        ["master_code", "master_name", "channel_sku", "units_per_order"],
-        [...links]
-          .map((l) => ({ l, p: byId.get(l.masterId) }))
-          .filter((x) => x.p)
-          .sort((a, b) => (a.p!.code ?? a.p!.name).localeCompare(b.p!.code ?? b.p!.name) || a.l.sku.localeCompare(b.l.sku))
-          .map(({ l, p }) => [p!.code, p!.name, l.sku, l.units]),
-      ),
-    );
+  // Every product is in the file, also one with no SKU (a line with an empty channel_sku), so that uploading the
+  // download again changes nothing.
+  const exportCsv = () => downloadCsv("vrprime-master-skus.csv", toCsv(MASTER_CSV_HEADERS, masterExportRows(products, links)));
 
   const onImport = (file: File | undefined) => {
     if (!file) return;
@@ -115,16 +108,32 @@ export function MastersTab({ products, links, removed, listings, sold, canReplac
     });
   };
 
+  // Step 1: read the file and ask the database what it would change. Nothing is saved here.
   const onUpload = (file: File | undefined) => {
     if (!file) return;
-    if (!window.confirm("Upload CSV REPLACES the whole master SKU list: SKUs not in the file are unlinked. Continue?")) {
-      if (uploadRef.current) uploadRef.current.value = "";
-      return;
-    }
+    setPreview(null);
     startTransition(async () => {
-      const result = await uploadMasterSkus(await file.text());
+      try {
+        const csv = await file.text();
+        const result = await previewMasterSkus(csv);
+        if (result.ok && result.data) setPreview({ file: file.name, csv, plan: result.data });
+        else toast.show(result.ok ? "Nothing was changed: the check gave no answer. Try again." : result.message, "bad");
+      } catch {
+        toast.show("Nothing was changed: that file could not be read or checked. Try again.", "bad");
+      } finally {
+        if (uploadRef.current) uploadRef.current.value = "";
+      }
+    });
+  };
+
+  // Step 2: save exactly what the preview showed. The database refuses if the file or the list changed since.
+  const onConfirm = () => {
+    if (!preview) return;
+    const { csv, plan } = preview;
+    startTransition(async () => {
+      const result = await confirmMasterSkus(csv, plan.fingerprint);
+      setPreview(null);
       if (toast.result(result)) router.refresh();
-      if (uploadRef.current) uploadRef.current.value = "";
     });
   };
 
@@ -149,10 +158,13 @@ export function MastersTab({ products, links, removed, listings, sold, canReplac
         ) : null}
         <InfoTip>
           <b>Import Master SKU Excel</b> (.xlsx or .csv) adds or updates master SKUs from columns master_code and master_name, and links SKUs if the file
-          has channel_sku (and units_per_order); nothing is removed. <b>Download CSV</b> gives the list as it is now. <b>Upload CSV</b> (owner) REPLACES the
-          whole list with the file: master_name, channel_sku, and optionally units_per_order and master_code.
+          has channel_sku (and units_per_order); nothing is removed. <b>Download CSV</b> gives the list as it is now: every master SKU, with an empty
+          channel_sku for one that has no Flipkart SKU. <b>Upload CSV</b> (owner) REPLACES the SKU links with the file (master_name, channel_sku, and
+          optionally units_per_order and master_code): SKUs not in the file are unlinked. It first shows what would change and saves only when you
+          confirm. Cost prices and master SKUs with a code are never removed by an upload.
         </InfoTip>
       </Toolbar>
+      {preview ? <UploadPreview file={preview.file} plan={preview.plan} pending={pending} onConfirm={onConfirm} onCancel={() => setPreview(null)} /> : null}
       <Caption>
         Forecasting combines each master SKU&apos;s Flipkart SKUs. Units per order: a 2pc listing counts 2 (shown ×2). Removed SKUs are left out of the checks.
         A kit (combo) is made of other master SKUs: its stock also counts how many its parts make (500 Berry + 500 Musk = 500 Car Perfume combos).
@@ -297,6 +309,73 @@ export function MastersTab({ products, links, removed, listings, sold, canReplac
         )}
       </Section>
     </>
+  );
+}
+
+/** Upload CSV, step 1: what the file would change. Nothing is saved until "Replace the list" is pressed. */
+function UploadPreview({ file, plan, pending, onConfirm, onCancel }: { file: string; plan: MasterUploadPlan; pending: boolean; onConfirm: () => void; onCancel: () => void }) {
+  const { skus, products, costs, lists } = plan;
+  const same = plan.changes === 0;
+  return (
+    <section className="sp-card g-pad mb-6 flex flex-col gap-3" role="region" aria-label="Upload CSV: check before saving" aria-live="polite">
+      <h2 className="t-card-title">{same ? "This file matches the list" : "Check before replacing the list"}</h2>
+      <p className="t-caption break-all">
+        {file}: {formatNumber(plan.rows)} lines. {same ? "Nothing would change, so there is nothing to save." : `Nothing is saved yet. This file would change: ${masterPlanSummary(plan)}.`}
+      </p>
+      <ul className="m-0 flex list-none flex-col gap-1.5 p-0 text-sm">
+        <li>
+          Flipkart SKUs: {formatNumber(skus.total)} in the file. {formatNumber(skus.added)} added, {formatNumber(skus.moved)} moved to another master SKU,{" "}
+          {formatNumber(skus.unitsChanged)} with new units per order, {formatNumber(skus.unchanged)} unchanged, {formatNumber(skus.unlinked)} unlinked (not in the file).
+        </li>
+        <li>
+          Master SKUs: {formatNumber(products.before)} now, {formatNumber(products.after)} after. {formatNumber(products.added)} added, {formatNumber(products.renamed)} renamed,{" "}
+          {formatNumber(products.codesSet)} given a code, {formatNumber(products.removed)} removed. {formatNumber(products.withoutSkuAfter)} would have no Flipkart SKU.
+        </li>
+        <li>Cost prices: all {formatNumber(costs.before)} are kept. An upload never removes a cost price.</li>
+        {plan.excludedRestored ? <li>Removed SKUs put back because the file links them: {formatNumber(plan.excludedRestored)}.</li> : null}
+      </ul>
+      <PreviewList title="Master SKUs that would be removed (no code, no cost price, no SKU, not a kit)" warn items={lists.removedProducts} total={products.removed} />
+      <PreviewList title="Master SKUs that would lose all their Flipkart SKUs (they stay, with their code and cost price)" warn items={lists.leftWithoutSku} total={products.leftWithoutSku} />
+      <PreviewList title="Flipkart SKUs that would be unlinked" warn mono items={lists.unlinkedSkus} total={skus.unlinked} />
+      <PreviewList title="Flipkart SKUs that would move" mono items={lists.movedSkus.map((m) => `${m.sku}: ${m.from} → ${m.to}`)} total={skus.moved} />
+      <PreviewList title="Master SKUs that would be added" items={lists.addedProducts} total={products.added} />
+      <PreviewList title="Master SKUs that would be renamed" items={lists.renamed.map((r) => `${r.code}: ${r.from} → ${r.to}`)} total={products.renamed} />
+      <PreviewList
+        title="Names in the file that are NOT used (these master SKUs take their name from the inventory system)"
+        items={lists.namesKept.map((k) => `${k.code}: the file says "${k.file}", the name stays "${k.kept}"`)}
+        total={lists.namesKept.length}
+      />
+      <div className="flex flex-wrap gap-1.5">
+        {same ? null : (
+          <button type="button" disabled={pending} onClick={onConfirm} className={buttonClass("primary")}>
+            Replace the list
+          </button>
+        )}
+        <button type="button" disabled={pending} onClick={onCancel} className={buttonClass("secondary")}>
+          {same ? "Close" : "Cancel, change nothing"}
+        </button>
+      </div>
+    </section>
+  );
+}
+
+/** One list of the preview: the full count, and up to 50 entries (the database cuts the lists there). */
+function PreviewList({ title, items, total, warn, mono }: { title: string; items: string[]; total: number; warn?: boolean; mono?: boolean }) {
+  if (!items.length) return null;
+  return (
+    <div className="flex flex-col gap-1.5">
+      <p className="flex flex-wrap items-center gap-2 text-sm font-medium">
+        {title} <Chip tone={warn ? "warn" : undefined}>{formatNumber(total)}</Chip>
+      </p>
+      <ul className="m-0 flex max-h-40 list-none flex-wrap gap-1.5 overflow-y-auto p-0">
+        {items.map((x, i) => (
+          <li key={i} className={`g-chip max-w-full break-all ${mono ? "font-mono" : ""}`}>
+            {x}
+          </li>
+        ))}
+        {total > items.length ? <li className="t-caption self-center">and {formatNumber(total - items.length)} more</li> : null}
+      </ul>
+    </div>
   );
 }
 

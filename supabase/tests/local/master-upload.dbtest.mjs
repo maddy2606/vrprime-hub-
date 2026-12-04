@@ -140,6 +140,27 @@ test("download then upload changes nothing in products, costs, SKU links and rem
   assert.deepEqual(prints(), before, "and again");
 });
 
+test("download then upload changes nothing for names, codes and SKUs that start with an apostrophe and = + - @; a blank SKU cell links nothing", () => {
+  seed();
+  // Stored exactly like this: a real apostrophe first, then a character a spreadsheet would run.
+  const odd = ["=", "+", "-", "@"].map((ch, i) => ({ id: `30000000-0000-0000-0000-00000000000${i + 1}`, code: `'${ch}C${i}`, name: `'${ch}Name ${i}`, sku: `'${ch}SKU${i}`, plain: `${ch}PLAIN${i}` }));
+  exec(DB, odd.map((o) => `insert into public.master_products (id, name, code, kit_parts) values ('${o.id}', ${T(o.name)}, ${T(o.code)}, '[]');
+    insert into public.sku_master (channel_sku, master_id, units_per_order) values (${T(o.sku)}, '${o.id}', 1), (${T(o.plain)}, '${o.id}', 2);`).join("\n"));
+  const before = prints();
+  const csv = download();
+  const p = preview(csv);
+  assert.equal(p.changes, 0, "the preview reports no change");
+  assert.deepEqual(p.skus, { total: 15, added: 0, moved: 0, units_changed: 0, unchanged: 15, unlinked: 0 });
+  upload(csv);
+  assert.deepEqual(prints(), before, "every column of every row in all four tables is the same after the upload");
+
+  // A tab, a non-breaking space or spaces in the SKU cell of a product line: no SKU, so no link.
+  const blank = preview(`${csv}200-OLD,Old Name,\t,\n,Hand Made, ,\n180-LINT,Lint Machine,   ,\n`);
+  assert.equal(blank.changes, 0, "three lines with a blank SKU cell change nothing");
+  assert.deepEqual(blank.skus, p.skus, "and no SKU is added");
+  assert.deepEqual(prints(), before);
+});
+
 test("FK-1 FIXED: a file with the linked SKUs only (the old download) keeps every product and every cost", () => {
   seed();
   const before = prints();

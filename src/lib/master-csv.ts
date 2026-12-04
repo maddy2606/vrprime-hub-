@@ -64,16 +64,26 @@ export function masterColumns(header: string[]): { name: number; code: number; s
 /**
  * The Download CSV writes a leading apostrophe before text that starts with = + - @ (see csvCell), so a spreadsheet
  * does not run it as a formula. Reading takes that apostrophe off again, or the SKU "-SKU" would come back as "'-SKU".
+ *
+ * A value that itself starts with apostrophes and then one of those characters ("'-ODD") would look just like a
+ * guarded one, so the download gives it one more apostrophe (guardLiteral) and reading always takes exactly one off:
+ *   -SKU  is written '-SKU   and read back -SKU
+ *   '-ODD is written ''-ODD  and read back '-ODD
+ * Every other value, also one that starts with an apostrophe ("'PLAIN"), is written and read as it is.
  */
-const unguard = (v: string) => (/^'[=+\-@\t\r]/.test(v) ? v.slice(1) : v);
+const GUARDED = /^'+[=+\-@\t\r]/;
+const guardLiteral = (v: string) => (GUARDED.test(v) ? `'${v}` : v);
+const unguard = (v: string) => (GUARDED.test(v) ? v.slice(1) : v);
 
 /**
  * Reads a mapping table (the cells of a CSV or of an Excel sheet; the first row is the header). `fullList` is true
  * for the Upload CSV file, which must have the columns master_name and channel_sku; a product list for the import
  * needs only a name or a code column. A line may leave the SKU empty: it then only names a product (the download
- * writes such a line for every product that has no SKU). Every SKU may belong to one product only and have one
- * units per order; the same line twice is fine. Problems come back as plain sentences with the line number, and
- * nothing should be saved while there are any.
+ * writes such a line for every product that has no SKU). A SKU cell that holds only spaces, tabs or other blank
+ * characters is an empty SKU too: the database would otherwise keep a tab as a real SKU and link it. A SKU with
+ * anything else in it is kept exactly as written, spaces around it included. Every SKU may belong to one product
+ * only, with one name, one code and one units per order; the same line twice is fine and counts once. Problems come
+ * back as plain sentences with the line number, and nothing should be saved while there are any.
  */
 export function parseMasterTable(lines: string[][], fullList = true): { rows: MasterRow[]; errors: string[] } {
   const errors: string[] = [];
@@ -89,9 +99,10 @@ export function parseMasterTable(lines: string[][], fullList = true): { rows: Ma
     const line = i + 2;
     const master = col.name >= 0 ? unguard((cells[col.name] ?? "").trim()) : "";
     const code = col.code >= 0 ? unguard((cells[col.code] ?? "").trim()) : "";
-    const sku = col.sku >= 0 ? unguard(cells[col.sku] ?? "") : "";
+    const skuCell = col.sku >= 0 ? unguard(cells[col.sku] ?? "") : "";
+    const sku = skuCell.trim() === "" ? "" : skuCell; // only blank characters: no SKU
     const unitsText = col.units >= 0 ? (cells[col.units] ?? "").trim() : "";
-    if (!master && !code && sku.trim() === "") return; // a blank line
+    if (!master && !code && sku === "") return; // a blank line
     if (!master && !code) {
       errors.push(`Line ${line}: the master SKU name (or code) is empty.`);
       return;
@@ -110,23 +121,25 @@ export function parseMasterTable(lines: string[][], fullList = true): { rows: Ma
       units = n;
     }
     const row: MasterRow = { master, sku, ...(units ? { units } : {}), ...(code ? { code } : {}) };
-    if (sku.trim() === "") {
+    if (sku === "") {
       out.push(row);
       return;
     }
     const seen = bySku.get(sku);
-    const key = master || code;
-    if (seen && (seen.master || seen.code) !== key) {
-      errors.push(`Line ${line}: SKU "${sku}" is already under "${seen.master || seen.code}"; each SKU can belong to one product only.`);
-      return;
-    }
-    if (seen && (seen.units ?? 1) !== (units ?? 1)) {
-      errors.push(`Line ${line}: SKU "${sku}" is listed twice with different units per order (${seen.units ?? 1} and ${units ?? 1}).`);
-      return;
-    }
     if (!seen) {
       bySku.set(sku, row);
       out.push(row);
+      return;
+    }
+    // The SKU is in the file already. The two lines must agree on the name, the code and the units; then the second
+    // one adds nothing. Anything else is refused: neither line is dropped and neither code is picked.
+    if (seen.master !== master) {
+      errors.push(`Line ${line}: SKU "${sku}" is already under "${seen.master || seen.code}"; each SKU can belong to one product only.`);
+    } else if ((seen.code ?? "") !== code) {
+      const show = (c: string | undefined) => (c ? `"${c}"` : "no code");
+      errors.push(`Line ${line}: SKU "${sku}" is listed twice with different master codes (${show(seen.code)} and ${show(code)}).`);
+    } else if ((seen.units ?? 1) !== (units ?? 1)) {
+      errors.push(`Line ${line}: SKU "${sku}" is listed twice with different units per order (${seen.units ?? 1} and ${units ?? 1}).`);
     }
   });
   return { rows: out, errors: errors.slice(0, 20) };
@@ -143,7 +156,8 @@ export const MASTER_CSV_HEADERS = ["master_code", "master_name", "channel_sku", 
 /**
  * The lines of the Download CSV: one per linked SKU, and one with an empty SKU for every product that has none.
  * Listing every product is what makes "download, then upload" change nothing: a product missing from the file used
- * to be deleted together with its cost.
+ * to be deleted together with its cost. Codes, names and SKUs go through guardLiteral, so that reading the file
+ * gives back exactly what is stored.
  */
 export function masterExportRows(
   products: { id: string; code: string | null; name: string }[],
@@ -151,14 +165,15 @@ export function masterExportRows(
 ): (string | number | null)[][] {
   const byId = new Map(products.map((p) => [p.id, p]));
   const linked = new Set<string>();
+  const code = (p: { code: string | null }) => (p.code === null ? null : guardLiteral(p.code));
   const out: { key: string; sku: string; row: (string | number | null)[] }[] = [];
   for (const l of links) {
     const p = byId.get(l.masterId);
     if (!p) continue;
     linked.add(p.id);
-    out.push({ key: p.code ?? p.name, sku: l.sku, row: [p.code, p.name, l.sku, l.units] });
+    out.push({ key: p.code ?? p.name, sku: l.sku, row: [code(p), guardLiteral(p.name), guardLiteral(l.sku), l.units] });
   }
-  for (const p of products) if (!linked.has(p.id)) out.push({ key: p.code ?? p.name, sku: "", row: [p.code, p.name, "", ""] });
+  for (const p of products) if (!linked.has(p.id)) out.push({ key: p.code ?? p.name, sku: "", row: [code(p), guardLiteral(p.name), "", ""] });
   return out.sort((a, b) => a.key.localeCompare(b.key) || a.sku.localeCompare(b.sku)).map((x) => x.row);
 }
 

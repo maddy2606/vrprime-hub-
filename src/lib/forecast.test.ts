@@ -191,7 +191,7 @@ test("FK-18: a SKU, name or code that starts with = + - @ comes back from the do
   const back = parseMasterCsv(csv);
   assert.deepEqual(back.errors, []);
   assert.deepEqual(back.rows.map((r) => [r.code, r.master, r.sku]), [["-CODE", "=Name", "-SKU"], ["B", "Plain", "+SKU2"], ["C", "At", "@SKU3"]]);
-  assert.deepEqual(parseMasterCsv("master_name,channel_sku\nA,'PLAIN\nB,O'NEIL\nC,''-X").rows.map((r) => r.sku), ["'PLAIN", "O'NEIL", "''-X"], "an apostrophe that is not a guard stays");
+  assert.deepEqual(parseMasterCsv("master_name,channel_sku\nA,'PLAIN\nB,O'NEIL\nC,''PLAIN").rows.map((r) => r.sku), ["'PLAIN", "O'NEIL", "''PLAIN"], "an apostrophe that is not a guard stays");
   assert.deepEqual(parseMasterTable([["master_name", "channel_sku"], ["A", "'-X1"]], false).rows, [{ master: "A", sku: "-X1" }], "the Excel import reads the same file the same way");
 });
 
@@ -200,6 +200,58 @@ test("FK-19: one SKU listed twice with different units per order is refused, in 
   assert.match(parseMasterCsv("master_name,channel_sku,units_per_order\nA,X1,\nA,X1,3").errors[0], /\(1 and 3\)/, "no units means 1");
   assert.deepEqual(parseMasterCsv("master_name,channel_sku,units_per_order\nA,X1,\nA,X1,1").errors, [], "1 and nothing are the same");
   assert.match(parseMasterTable([["master_name", "channel_sku", "units"], ["A", "X1", "1"], ["A", "X1", "3"]], false).errors[0], /different units/);
+});
+
+test("FK-20: one SKU listed twice must agree on name, code and units; a different code is refused, never dropped", () => {
+  const H = "master_code,master_name,channel_sku,units_per_order\n";
+  assert.match(parseMasterCsv(`${H}C1,N,X,1\nC2,N,X,1`).errors[0], /Line 3: SKU "X" is listed twice with different master codes \("C1" and "C2"\)/, "two codes: this was read as one line with code C1");
+  assert.match(parseMasterCsv(`${H},M,X2,1\nC3,M,X2,1`).errors[0], /Line 3: SKU "X2" is listed twice with different master codes \(no code and "C3"\)/, "a code on the second line only: it was dropped");
+  assert.match(parseMasterCsv(`${H}C3,M,X2,1\n,M,X2,1`).errors[0], /\("C3" and no code\)/, "a code on the first line only");
+  assert.match(parseMasterCsv(`${H}C1,N,X,1\nC1,Other,X,1`).errors[0], /already under "N"/, "two names");
+  assert.match(parseMasterCsv(`${H}C1,N,X,1\nC1,,X,1`).errors[0], /already under "N"/, "a name on one line only");
+  assert.match(parseMasterCsv(`${H}C1,N,X,1\nC1,N,X,2`).errors[0], /different units per order \(1 and 2\)/, "two units");
+  assert.equal(parseMasterCsv(`${H}C1,N,X,1\nC2,N,X,1\nC1,N,Y,1\nC1,N,Y,2`).errors.length, 2, "every conflict is reported");
+  const same = parseMasterCsv(`${H}C1,N,X,2\nC1,N,X,2\nC1,N,Y,\nC1,N,Y,1\n`);
+  assert.deepEqual(same.errors, [], "lines that agree on everything are fine");
+  assert.deepEqual(same.rows, [{ master: "N", sku: "X", units: 2, code: "C1" }, { master: "N", sku: "Y", code: "C1" }], "and each SKU is kept once, with its code");
+  assert.match(parseMasterTable([["master_code", "master_name", "channel_sku"], ["C1", "N", "X"], ["C2", "N", "X"]], false).errors[0], /different master codes/, "the Excel import refuses it too");
+});
+
+test("FK-21: a value that really starts with an apostrophe and then = + - @ comes back exactly, and every such cell stays guarded", () => {
+  for (const ch of ["=", "+", "-", "@"]) {
+    const values = [`${ch}V`, `'${ch}V`, `''${ch}V`, `'''${ch}V`];
+    const products = values.map((v, i) => ({ id: `p${i}`, code: `${v}-C`, name: `${v} name` }));
+    const links = values.map((v, i) => ({ sku: `${v}-S`, masterId: `p${i}`, units: i + 1 }));
+    const csv = toCsv(MASTER_CSV_HEADERS, masterExportRows(products, links));
+    const cells = csv.trim().split("\r\n").slice(1).flatMap((l) => l.split(",").slice(0, 3));
+    assert.equal(cells.length, 12);
+    for (const c of cells) assert.match(c, /^'/, `"${c}" starts with an apostrophe, so a spreadsheet shows it as text and does not run it`);
+    const back = parseMasterCsv(csv);
+    assert.deepEqual(back.errors, []);
+    assert.deepEqual(
+      back.rows.map((r) => [r.code, r.master, r.sku, r.units]).sort(),
+      values.map((v, i) => [`${v}-C`, `${v} name`, `${v}-S`, i + 1]).sort(),
+      `codes, names and SKUs that start with ${ch}, '${ch}, ''${ch} and '''${ch} are read back exactly`,
+    );
+  }
+  // Values the guard does not concern are written and read as they are.
+  const plain = masterExportRows([{ id: "p", code: "'CODE", name: "O'Neil" }], [{ sku: "'PLAIN", masterId: "p", units: 1 }, { sku: " -LEAD", masterId: "p", units: 1 }, { sku: " SPACE ", masterId: "p", units: 1 }]);
+  assert.deepEqual(plain.map((r) => r[2]).sort(), [" -LEAD", " SPACE ", "'PLAIN"], "no extra apostrophe");
+  assert.deepEqual(parseMasterCsv(toCsv(MASTER_CSV_HEADERS, plain)).rows.map((r) => [r.code, r.master, r.sku].join("|")).sort(), ["'CODE|O'Neil| -LEAD", "'CODE|O'Neil| SPACE ", "'CODE|O'Neil|'PLAIN"]);
+  // A file from before this fix, or typed by hand: one apostrophe before = + - @ is still a guard.
+  assert.deepEqual(parseMasterCsv("master_code,master_name,channel_sku\n'-C,'=N,'+S\nB,P,'@T").rows.map((r) => [r.code, r.master, r.sku]), [["-C", "=N", "+S"], ["B", "P", "@T"]]);
+});
+
+test("FK-22: a SKU cell with only spaces, tabs or non-breaking spaces is an empty SKU; a SKU with spaces around it is kept", () => {
+  const blank = parseMasterCsv("master_name,channel_sku,units_per_order\nA,\t,\nB, ,\nC,   ,\nD, \t  ,\nE,'\t,\n");
+  assert.deepEqual(blank.errors, [], "two products with a tab in the SKU cell do not clash");
+  assert.deepEqual(blank.rows, [{ master: "A", sku: "" }, { master: "B", sku: "" }, { master: "C", sku: "" }, { master: "D", sku: "" }, { master: "E", sku: "" }]);
+  assert.deepEqual(masterUploadRows(blank.rows).map((r) => r.sku), ["", "", "", "", ""], "the database is sent an empty SKU, never a tab it would link");
+  const kept = parseMasterCsv("master_name,channel_sku\nA, LEAD\nA,TRAIL \nA,\tTAB\nA,NB SP\nA, X\n");
+  assert.deepEqual(kept.errors, []);
+  assert.deepEqual(kept.rows.map((r) => r.sku), [" LEAD", "TRAIL ", "\tTAB", "NB SP", " X"], "a SKU with anything in it is not trimmed");
+  assert.deepEqual(parseMasterCsv("master_name,channel_sku\nA,X\n,\t\n").rows, [{ master: "A", sku: "X" }], "a line with no name and a blank SKU is a blank line");
+  assert.deepEqual(parseMasterTable([["master_name", "channel_sku"], ["A", " "]], false).rows, [{ master: "A", sku: "" }], "the Excel import reads it the same way");
 });
 
 test("master download: every product is in it, and reading it back gives the same products, SKUs and units", () => {

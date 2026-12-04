@@ -2,7 +2,7 @@
 
 import { revalidatePath } from "next/cache";
 import { getActiveUser } from "@/lib/auth";
-import { parseMasterCsv } from "@/lib/master-csv";
+import { masterPlanSummary, masterUploadRows, parseMasterCsv, readMasterPlan, type MasterRow, type MasterUploadPlan } from "@/lib/master-csv";
 import { createClient } from "@/lib/supabase/server";
 import type { ActionResult } from "@/lib/types";
 import { fieldErrors, settingsSchema } from "@/lib/validation";
@@ -55,47 +55,62 @@ export async function setMoneyEnabled(enabled: unknown): Promise<ActionResult> {
   return { ok: true, message: enabled ? "Money is on" : "Money is off" };
 }
 
-export type MasterUploadResult = { rows: number; added: number; changed: number; removed: number; unchanged: number; products: number };
+// "Upload CSV" on Master SKUs REPLACES the SKU links with the file. It works in two steps so that nothing is saved
+// unseen: previewMasterSkus says exactly what the file would change and saves nothing; confirmMasterSkus saves it.
+// Both read the same CSV text the same way, and the database refuses the confirm unless the file and the list are
+// still exactly what the preview saw (the fingerprint). Owner only; the database checks that too.
 
-/**
- * "Upload master SKU list": the CSV (master_name, channel_sku) REPLACES the product mapping. Owner only; the
- * database checks that too and does the whole replacement in one transaction.
- */
-export async function uploadMasterSkus(csv: unknown): Promise<ActionResult<MasterUploadResult>> {
+/** The CSV text as the rows the database functions read, or the reason it cannot be used. */
+async function masterUploadInput(csv: unknown): Promise<{ ok: true; rows: MasterRow[] } | { ok: false; result: ActionResult<never> }> {
+  const user = await getActiveUser();
+  if (!user) return { ok: false, result: NOT_SIGNED_IN };
+  const no = (message: string) => ({ ok: false as const, result: { ok: false as const, message } });
+  if (user.role !== "owner") return no("Only the owner can upload the master SKU list.");
+  if (typeof csv !== "string" || csv.length === 0) return no("Choose a CSV file first.");
+  if (csv.length > 1_000_000) return no("That file is too big (over 1 MB). The list should be a few hundred lines.");
+
+  const { rows, errors } = parseMasterCsv(csv);
+  if (errors.length) return no(`Nothing was changed. ${errors.slice(0, 3).join(" ")}${errors.length > 3 ? ` (and ${errors.length - 3} more)` : ""}`);
+  if (!rows.length) return no("Nothing was changed: the file has no lines under the header.");
+  return { ok: true, rows: masterUploadRows(rows) };
+}
+
+/** The database's refusals are plain sentences written for the owner (error 22023, and the "nothing was saved" guards). */
+function masterUploadError(error: { message: string; code?: string }, what: string): ActionResult<never> {
+  if (error.code === "PGRST202") return { ok: false, message: "The upload is not switched on in the database yet. Ask the developer." };
+  if (error.code === "22023" || (error.code === "P0001" && /nothing was saved$/.test(error.message))) {
+    return { ok: false, message: `Nothing was changed: ${error.message}.` };
+  }
+  return dbError(error, what);
+}
+
+/** Step 1: what the file would change. Saves nothing (the database function is read-only). */
+export async function previewMasterSkus(csv: unknown): Promise<ActionResult<MasterUploadPlan>> {
+  const input = await masterUploadInput(csv);
+  if (!input.ok) return input.result;
+  const supabase = await createClient();
+  const { data, error } = await supabase.rpc("replace_master_skus_preview", { p_rows: input.rows });
+  if (error) return masterUploadError(error, "check the master SKU file");
+  const plan = readMasterPlan(data);
+  if (!plan) return { ok: false, message: "Nothing was changed: the check gave no answer. Try again." };
+  return { ok: true, message: plan.changes ? `This file would change: ${masterPlanSummary(plan)}.` : "This file matches the list: nothing would change.", data: plan };
+}
+
+/** Step 2: saves what the preview showed. `fingerprint` is the one the preview returned for this same file. */
+export async function confirmMasterSkus(csv: unknown, fingerprint: unknown): Promise<ActionResult<MasterUploadPlan>> {
+  const input = await masterUploadInput(csv);
+  if (!input.ok) return input.result;
+  if (typeof fingerprint !== "string" || !/^[0-9a-f]{32}$/.test(fingerprint)) return { ok: false, message: "Nothing was changed: check the file first, then confirm." };
   // The short cache (graphite-spec 10.2) is cleared at the end, so the next page shows what this changed.
   try {
-    return await uploadMasterSkusRun(csv);
+    const supabase = await createClient();
+    const { data, error } = await supabase.rpc("replace_master_skus_confirm", { p_rows: input.rows, p_fingerprint: fingerprint });
+    if (error) return masterUploadError(error, "replace the master SKU list");
+    const plan = readMasterPlan(data);
+    revalidatePath("/flipkart");
+    if (!plan) return { ok: true, message: "Master SKU list saved." };
+    return { ok: true, message: `Master SKU list saved: ${masterPlanSummary(plan)} (${plan.products.after} products, ${plan.costs.before} cost prices kept).`, data: plan };
   } finally {
     clearShortCache();
   }
-}
-
-async function uploadMasterSkusRun(csv: unknown): Promise<ActionResult<MasterUploadResult>> {
-  const user = await getActiveUser();
-  if (!user) return NOT_SIGNED_IN;
-  if (user.role !== "owner") return { ok: false, message: "Only the owner can upload the master SKU list." };
-  if (typeof csv !== "string" || csv.length === 0) return { ok: false, message: "Choose a CSV file first." };
-  if (csv.length > 1_000_000) return { ok: false, message: "That file is too big (over 1 MB). The list should be a few hundred lines." };
-
-  const { rows, errors } = parseMasterCsv(csv);
-  if (errors.length) return { ok: false, message: `Nothing was changed. ${errors.slice(0, 3).join(" ")}${errors.length > 3 ? ` (and ${errors.length - 3} more)` : ""}` };
-  if (!rows.length) return { ok: false, message: "Nothing was changed: the file has no lines under the header." };
-
-  const supabase = await createClient();
-  const { data, error } = await supabase.rpc("replace_master_skus", {
-    p_rows: rows.map((r) => ({ master: r.master, sku: r.sku, ...(r.units ? { units: r.units } : {}), ...(r.code ? { code: r.code } : {}) })),
-  });
-  if (error) {
-    if (error.code === "PGRST202") return { ok: false, message: "The upload is not switched on in the database yet. Ask the developer." };
-    return dbError(error, "replace the master SKU list");
-  }
-  const r = (data ?? {}) as Record<string, unknown>;
-  const n = (k: string) => (typeof r[k] === "number" ? (r[k] as number) : 0);
-  const result: MasterUploadResult = { rows: n("rows"), added: n("added"), changed: n("changed"), removed: n("removed"), unchanged: n("unchanged"), products: n("products") };
-  revalidatePath("/flipkart");
-  return {
-    ok: true,
-    message: `Master SKU list replaced: ${result.added} added, ${result.changed} changed, ${result.removed} removed, ${result.unchanged} unchanged (${result.products} products).`,
-    data: result,
-  };
 }

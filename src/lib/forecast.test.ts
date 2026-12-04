@@ -3,7 +3,8 @@ import assert from "node:assert/strict";
 import { test } from "node:test";
 import { coverBySku, coversPerWarehouse, daysOfCover, ratePerDay } from "./cover.ts";
 import { buildMasterGroups, buildRows, forecastRow, historyNote, kitsFromParts, readForecast, topMovers } from "./forecast.ts";
-import { masterLookup, parseMasterCsv, parseMasterTable, suggestMaster } from "./master-csv.ts";
+import { toCsv } from "./csv.ts";
+import { MASTER_CSV_HEADERS, masterExportRows, masterLookup, masterPlanSummary, masterUploadRows, parseMasterCsv, parseMasterTable, readMasterPlan, suggestMaster } from "./master-csv.ts";
 
 test("100 units over 10 days: rate 10, forecasts 10 / 70 / 300", () => {
   const r = forecastRow({ sku: "A", wid: null, title: null, disp: 100, stock: 50 }, 10);
@@ -169,7 +170,99 @@ test("master CSV: exact spelling kept, header checked, one product per SKU", () 
   assert.match(parseMasterCsv("colour,size\nA,B").errors[0], /master_name/);
   assert.match(parseMasterCsv("master_code,colour\nA,B").errors[0], /master_name and channel_sku/, "the full list needs a name and a SKU");
   assert.match(parseMasterCsv("master_name,channel_sku\nA,X1\nB,X1").errors[0], /already under "A"/);
-  assert.match(parseMasterCsv("master_name,channel_sku\nA,").errors[0], /must both be filled/);
+  assert.match(parseMasterCsv("master_name,channel_sku\n,X1").errors[0], /name \(or code\) is empty/);
+});
+
+test("master CSV: a product line without a SKU is read, so the download can list every product", () => {
+  const p = parseMasterCsv("master_code,master_name,channel_sku,units_per_order\n190-BLADE,Spare Blade,,\n,Hand Made,,\n180-LINT,Lint Machine,LINT-1,1\n200-ONLY,,ONLY-1,\n");
+  assert.deepEqual(p.errors, []);
+  assert.deepEqual(p.rows, [
+    { master: "Spare Blade", sku: "", code: "190-BLADE" },
+    { master: "Hand Made", sku: "" },
+    { master: "Lint Machine", sku: "LINT-1", units: 1, code: "180-LINT" },
+    { master: "", sku: "ONLY-1", code: "200-ONLY" },
+  ]);
+  assert.deepEqual(masterUploadRows(p.rows), p.rows, "the rows sent to the database are the parsed rows, nothing more");
+});
+
+test("FK-18: a SKU, name or code that starts with = + - @ comes back from the download exactly as it was", () => {
+  const csv = toCsv(MASTER_CSV_HEADERS, [["-CODE", "=Name", "-SKU", 1], ["B", "Plain", "+SKU2", 2], ["C", "At", "@SKU3", 1]]);
+  assert.ok(csv.includes("'-SKU") && csv.includes("'=Name") && csv.includes("'-CODE"), "the download guards them with an apostrophe");
+  const back = parseMasterCsv(csv);
+  assert.deepEqual(back.errors, []);
+  assert.deepEqual(back.rows.map((r) => [r.code, r.master, r.sku]), [["-CODE", "=Name", "-SKU"], ["B", "Plain", "+SKU2"], ["C", "At", "@SKU3"]]);
+  assert.deepEqual(parseMasterCsv("master_name,channel_sku\nA,'PLAIN\nB,O'NEIL\nC,''-X").rows.map((r) => r.sku), ["'PLAIN", "O'NEIL", "''-X"], "an apostrophe that is not a guard stays");
+  assert.deepEqual(parseMasterTable([["master_name", "channel_sku"], ["A", "'-X1"]], false).rows, [{ master: "A", sku: "-X1" }], "the Excel import reads the same file the same way");
+});
+
+test("FK-19: one SKU listed twice with different units per order is refused, in the upload and in the import", () => {
+  assert.match(parseMasterCsv("master_name,channel_sku,units_per_order\nA,X1,1\nA,X1,2").errors[0], /Line 3: SKU "X1" is listed twice with different units per order \(1 and 2\)/);
+  assert.match(parseMasterCsv("master_name,channel_sku,units_per_order\nA,X1,\nA,X1,3").errors[0], /\(1 and 3\)/, "no units means 1");
+  assert.deepEqual(parseMasterCsv("master_name,channel_sku,units_per_order\nA,X1,\nA,X1,1").errors, [], "1 and nothing are the same");
+  assert.match(parseMasterTable([["master_name", "channel_sku", "units"], ["A", "X1", "1"], ["A", "X1", "3"]], false).errors[0], /different units/);
+});
+
+test("master download: every product is in it, and reading it back gives the same products, SKUs and units", () => {
+  const products = [
+    { id: "p1", code: "180-LINT", name: "Lint Machine" },
+    { id: "p2", code: "190-BLADE", name: "Spare Blade" }, // no SKU
+    { id: "p3", code: null, name: "Hand Made" },
+    { id: "p4", code: null, name: "Combo" }, // no SKU, no code
+  ];
+  const links = [
+    { sku: "LINT-2PC", masterId: "p1", units: 2 },
+    { sku: "LINT-1", masterId: "p1", units: 1 },
+    { sku: " HM-1", masterId: "p3", units: 1 },
+    { sku: "hm-1x", masterId: "p3", units: 1 },
+    { sku: "HM-1X", masterId: "p3", units: 3 },
+    { sku: "-DASH", masterId: "p3", units: 1 },
+    { sku: "GHOST", masterId: "gone", units: 1 }, // a link whose product is not in the list is left out, as before
+  ];
+  const rows = masterExportRows(products, links);
+  assert.equal(rows.length, 8);
+  assert.deepEqual(rows.filter((r) => r[2] === ""), [["190-BLADE", "Spare Blade", "", ""], [null, "Combo", "", ""]], "one line with an empty SKU for each product that has none");
+  const back = parseMasterCsv(toCsv(MASTER_CSV_HEADERS, rows));
+  assert.deepEqual(back.errors, []);
+  const key = (r: { master: string; sku: string; units?: number; code?: string }) => `${r.code ?? ""}|${r.master}|${r.sku}|${r.units ?? ""}`;
+  assert.deepEqual(
+    back.rows.map(key).sort(),
+    [
+      "180-LINT|Lint Machine|LINT-1|1",
+      "180-LINT|Lint Machine|LINT-2PC|2",
+      "190-BLADE|Spare Blade||",
+      "|Combo||",
+      "|Hand Made| HM-1|1",
+      "|Hand Made|-DASH|1",
+      "|Hand Made|HM-1X|3",
+      "|Hand Made|hm-1x|1",
+    ].sort(),
+    "a leading space, two spellings that differ only in case and a leading dash all survive",
+  );
+});
+
+test("upload preview: the database's answer is read safely, and an answer without a fingerprint is not used", () => {
+  const plan = readMasterPlan({
+    rows: 12,
+    changes: 4,
+    fingerprint: "0123456789abcdef0123456789abcdef",
+    skus: { total: 10, added: 2, moved: 1, units_changed: 0, unchanged: 7, unlinked: 1 },
+    products: { before: 8, after: 8, added: 0, renamed: 0, codes_set: 0, names_kept: 1, left_without_sku: 1, without_sku_after: 4, removed: 0 },
+    costs: { before: 5, removed: 0 },
+    excluded_restored: 0,
+    lists: { left_without_sku: ["Old Thing"], unlinked_skus: ["OLD-1", 7], moved_skus: [{ sku: "X1", from: "A", to: "B" }], names_kept: [{ code: "180-LINT", file: "Lint", kept: "Lint Machine" }] },
+  });
+  assert.ok(plan);
+  assert.deepEqual(plan.skus, { total: 10, added: 2, moved: 1, unitsChanged: 0, unchanged: 7, unlinked: 1 });
+  assert.deepEqual([plan.products.withoutSkuAfter, plan.products.namesKept, plan.costs.before], [4, 1, 5]);
+  assert.deepEqual(plan.lists.unlinkedSkus, ["OLD-1"], "only text is listed");
+  assert.deepEqual(plan.lists.movedSkus, [{ sku: "X1", from: "A", to: "B" }]);
+  assert.deepEqual(plan.lists.removedProducts, [], "a missing list is empty");
+  assert.equal(masterPlanSummary(plan), "2 SKUs added, 1 SKU moved, 1 SKU unlinked");
+  assert.equal(masterPlanSummary({ ...plan, skus: { ...plan.skus, added: 0, moved: 0, unlinked: 0 } }), "nothing changes");
+  assert.equal(readMasterPlan({ changes: 0, fingerprint: "nope" }), null);
+  assert.equal(readMasterPlan({ fingerprint: "0123456789abcdef0123456789abcdef" }), null, "no count of changes, no plan");
+  assert.equal(readMasterPlan(null), null);
+  assert.equal(readMasterPlan([]), null);
 });
 
 test("lookup: exact first, then any case; a spelling two products share in different case matches nothing", () => {

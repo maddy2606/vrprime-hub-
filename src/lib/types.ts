@@ -365,7 +365,8 @@ export type Database = {
       flipkart_return_rates: { Args: { p_days?: number }; Returns: Json };
       flipkart_snapshot_date: { Args: Record<string, never>; Returns: string | null };
       flipkart_forecast: { Args: { p_days?: number }; Returns: Json };
-      replace_master_skus: { Args: { p_rows: { master: string; sku: string; units?: number; code?: string }[] }; Returns: Json };
+      replace_master_skus_preview: { Args: { p_rows: { master: string; sku: string; units?: number; code?: string }[] }; Returns: Json };
+      replace_master_skus_confirm: { Args: { p_rows: { master: string; sku: string; units?: number; code?: string }[]; p_fingerprint: string }; Returns: Json };
       master_import: { Args: { p_rows: { code?: string; name?: string; sku?: string; units?: number }[] }; Returns: Json };
       master_link_sku: { Args: { p_sku: string; p_master: string; p_units: number }; Returns: undefined };
       inventory_upload: { Args: { p_file: string; p_month: string | null; p_rows: { code: string; name: string; wid: string; pieces: number }[] }; Returns: Json };

@@ -290,35 +290,106 @@ export function weekdays(daily: DailyRow[], from: string, to: string, s: DeskSet
 /** A listing counts for "Start ads" when its rating is above this. */
 export const START_MIN_RATING = 4.5;
 
-export type StartRow = { sku: string; title: string; url: string | null; least: number; units: number; rating: number | null; ratings: number; ratedOn: string | null; running: boolean; spend: number };
+export type StartRow = {
+  sku: string;
+  title: string;
+  url: string | null;
+  least: number;
+  units: number;
+  rating: number | null;
+  ratings: number;
+  ratedOn: string | null;
+  running: boolean;
+  spend: number;
+  /** Warehouses with stock, and the names of the ones without. */
+  inStock: number;
+  missing: string[];
+};
+/** How far a listing is from being ready for ads: close (yellow), far (orange) or a long way off (red). */
+export type ImproveLevel = "close" | "far" | "off";
+export type ImproveRow = StartRow & { level: ImproveLevel; points: number; tips: string[] };
 export type StartList = {
   /** The stock sync the list was made from, and how many warehouses a listing must have stock in. */
   day: string | null;
   warehouses: number;
   /** In stock in every warehouse and rated above 4.5: ads already running first, then the best rated. */
   rows: StartRow[];
-  /** In stock in every warehouse, but the rating is 4.5 or lower, or was never read. */
-  lowRated: number;
-  unrated: number;
+  /** Every other active listing, the closest to ready first, each with what would make it ready. */
+  improve: ImproveRow[];
   ratedOn: string | null;
 };
 
+/** How many 5-star ratings in a row would lift a rating above 4.5 (the rating is known to one decimal, so about). */
+export function fiveStarsNeeded(rating: number, ratings: number): number {
+  if (rating > START_MIN_RATING) return 0;
+  // In tenths of a star, so 4.5 − 4.4 is exactly 1 and not 0.0999….
+  const gap = Math.round((START_MIN_RATING - rating) * 10);
+  return Math.floor((Math.max(ratings, 1) * gap) / 5) + 1;
+}
+
 /**
- * Turns `ads_start_candidates`' answer (every listing with stock in all warehouses) into the "Start ads" list. A listing
- * has ads running when the newest SKU report shows spend on it.
+ * What keeps a listing out of the "Start ads" list, as points: one per warehouse without stock, and for the rating 1
+ * (4.3 to 4.5), 2 (4.0 to 4.2, or no rating yet) or 3 (under 4.0). 1 point is close, 2 is far, 3 or more is a long way off.
+ */
+export function improve(r: StartRow, warehouses: number): ImproveRow | null {
+  const stockGap = Math.max(0, warehouses - r.inStock);
+  const ratingGap = r.rating === null ? 2 : r.rating > START_MIN_RATING ? 0 : r.rating >= 4.3 ? 1 : r.rating >= 4 ? 2 : 3;
+  const points = stockGap + ratingGap;
+  if (points === 0) return null;
+  const tips: string[] = [];
+  if (stockGap > 0) {
+    tips.push(
+      r.inStock === 0
+        ? `No stock in any warehouse. Send stock to all ${warehouses} before advertising.`
+        : `Send stock to ${r.missing.length ? r.missing.join(", ") : `${stockGap} more ${stockGap === 1 ? "warehouse" : "warehouses"}`} (in stock in ${r.inStock} of ${warehouses}).`,
+    );
+  }
+  if (r.rating === null) tips.push("No rating read yet. It needs its first ratings, above 4.5★ on average: ask recent buyers to rate it.");
+  else if (ratingGap > 0) {
+    const need = fiveStarsNeeded(r.rating, r.ratings);
+    tips.push(
+      `Rating ${r.rating.toFixed(1)}★ from ${r.ratings.toLocaleString("en-IN")}: needs to be above ${START_MIN_RATING}★, about ${need.toLocaleString("en-IN")} more 5★ ${need === 1 ? "rating" : "ratings"} in a row.${ratingGap >= 2 ? " Read the 1★ and 2★ reviews and fix what they complain about (product, packing, listing photos or description) first." : ""}`,
+    );
+  }
+  return { ...r, level: points === 1 ? "close" : points === 2 ? "far" : "off", points, tips };
+}
+
+/**
+ * Turns `ads_start_candidates`' answer (every active listing, with how many warehouses hold stock and its rating) into
+ * the "Start ads" list and the list of listings not ready yet. A listing has ads running when the newest SKU report
+ * shows spend on it. An answer from before the per-warehouse columns holds only listings in stock everywhere.
  */
 export function startAds(raw: unknown, fsn: FsnRow[]): StartList {
   const d = (raw ?? {}) as Record<string, unknown>;
+  const warehouses = N(d.warehouses);
   const spend = new Map<string, number>();
   for (const r of fsn) spend.set(r.sku.toUpperCase(), (spend.get(r.sku.toUpperCase()) ?? 0) + r.spend);
   const all: StartRow[] = arr(d.rows).map((r) => {
     const sku = String(r[0]);
     const s = spend.get(sku.toUpperCase()) ?? 0;
-    return { sku, title: String(r[1] ?? ""), url: typeof r[2] === "string" && r[2].startsWith("https://") ? r[2] : null, least: N(r[3]), units: N(r[4]), rating: r[5] == null ? null : N(r[5]), ratings: N(r[6]), ratedOn: r[7] ? String(r[7]) : null, running: s > 0, spend: s };
+    return {
+      sku,
+      title: String(r[1] ?? ""),
+      url: typeof r[2] === "string" && r[2].startsWith("https://") ? r[2] : null,
+      least: N(r[3]),
+      units: N(r[4]),
+      rating: r[5] == null ? null : N(r[5]),
+      ratings: N(r[6]),
+      ratedOn: r[7] ? String(r[7]) : null,
+      running: s > 0,
+      spend: s,
+      inStock: r[8] == null ? warehouses : N(r[8]),
+      missing: Array.isArray(r[9]) ? (r[9] as unknown[]).map(String) : [],
+    };
   });
-  const rows = all.filter((r) => r.rating !== null && r.rating > START_MIN_RATING).sort((a, b) => Number(a.running) - Number(b.running) || (b.rating ?? 0) - (a.rating ?? 0) || b.ratings - a.ratings || a.sku.localeCompare(b.sku));
+  const rows = all
+    .filter((r) => r.inStock >= warehouses && r.rating !== null && r.rating > START_MIN_RATING)
+    .sort((a, b) => Number(a.running) - Number(b.running) || (b.rating ?? 0) - (a.rating ?? 0) || b.ratings - a.ratings || a.sku.localeCompare(b.sku));
+  const improveRows = all
+    .flatMap((r) => improve(r, warehouses) ?? [])
+    .sort((a, b) => a.points - b.points || b.units - a.units || a.sku.localeCompare(b.sku));
   const dates = all.flatMap((r) => (r.ratedOn ? [r.ratedOn] : [])).sort();
-  return { day: d.day ? String(d.day) : null, warehouses: N(d.warehouses), rows, lowRated: all.filter((r) => r.rating !== null && r.rating <= START_MIN_RATING).length, unrated: all.filter((r) => r.rating === null).length, ratedOn: dates.at(-1) ?? null };
+  return { day: d.day ? String(d.day) : null, warehouses, rows, improve: improveRows, ratedOn: dates.at(-1) ?? null };
 }
 
 // ---- One-click sync: which dates to ask Seller Hub for ---------------------------------------------------------------

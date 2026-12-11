@@ -7,7 +7,7 @@ import { createClient } from "@/lib/supabase/server";
  * Star ratings for the Ads Desk's "Start ads" list. Flipkart answers the owner's own browser and mostly not the site's
  * server, so the scheduled ads sync reads each listing's page in Chrome and saves what it found here.
  *
- *   GET   the listings with stock in every warehouse: {"ok": true, "listings": [{"sku", "url"}]}
+ *   GET   the listings to read (stock in at least 3 warehouses): {"ok": true, "listings": [{"sku", "url"}]}
  *   POST  {"ratings": [{"sku": "RAT100-3", "rating": 4.6, "ratings": 1279}]} saves them as read today (India date)
  *
  * Owner and admin, and only from this site's own pages.
@@ -35,7 +35,9 @@ export async function GET(request: Request) {
     return Response.json({ ok: false, text: "Could not read the listings. Try again." }, { status: 500 });
   }
   const rows = Array.isArray((data as { rows?: unknown } | null)?.rows) ? ((data as { rows: unknown[][] }).rows) : [];
-  const listings = rows.flatMap((r) => (typeof r[2] === "string" && r[2].startsWith("https://www.flipkart.com/") ? [{ sku: String(r[0]), url: r[2] }] : []));
+  // Ratings are read for listings with stock in at least 3 warehouses: the ready ones and the ones that could soon be.
+  // A listing empty in more than that is far from ads whatever its rating, and each page read is over a megabyte.
+  const listings = rows.flatMap((r) => (typeof r[2] === "string" && r[2].startsWith("https://www.flipkart.com/") && (r[8] == null || Number(r[8]) >= 3) ? [{ sku: String(r[0]), url: r[2] }] : []));
   return Response.json({ ok: true, listings }, { headers: NO_STORE });
 }
 

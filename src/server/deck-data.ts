@@ -2,8 +2,10 @@ import "server-only";
 import { forUser } from "@/server/short-cache-user";
 import { dispatchToday, dryAndSelling, heroFor, KIND_TAG, ordersTrend, outOfStock, outOfStockSub, rankQueue, SEVERITY, urgentCount, warehouseHealth, type Health, type Hero, type LoadRow, type OutOfStock, type QueueItem } from "@/lib/deck";
 import { ticketHref } from "@/lib/flipkart-analysis";
-import { buildRows, topMovers } from "@/lib/forecast";
+import { buildMasterGroups, buildRows, topMovers, type ForecastRaw } from "@/lib/forecast";
 import { dueLabel, formatDateTime, formatNumber, postNumber, ticketNumber, todayIST } from "@/lib/format";
+import { inventoryByProduct } from "@/lib/inventory-report";
+import { masterLookup } from "@/lib/master-csv";
 import { readCards, readOrderLines } from "@/lib/orders-view";
 import { logError } from "@/lib/redact";
 import { restockHref } from "@/lib/stock-analysis";
@@ -11,7 +13,7 @@ import { defaultStockQuery } from "@/lib/stock-view";
 import { createClient } from "@/lib/supabase/server";
 import { warehouseColor } from "@/lib/theme";
 import { ACTIVE_STATUSES, type SessionUser } from "@/lib/types";
-import { loadEmpties, warehousesFor } from "@/server/flipkart-data";
+import { loadEmpties, loadInventory, loadMasterData, masterKits, masterRows, warehousesFor, type InventoryData, type MasterData } from "@/server/flipkart-data";
 import { loadOrderCounts } from "@/server/orders-view";
 import { loadStockDesk } from "@/server/stock-view";
 import { loadTeamCapacity, type Loose } from "@/server/team-data";
@@ -142,6 +144,9 @@ function startLoaders(user: SessionUser, supabase: Awaited<ReturnType<typeof cre
     }),
     // Staff and attendance are owner and admin only; a warehouse user gets the card without the capacity bar.
     capacity: user.role === "warehouse" ? Promise.resolve(null) : soft("team capacity", null, () => loadTeamCapacity(supabase as unknown as Loose, today)),
+    // What the Forecasting tab ranks by: which SKUs make up a product, and the product's stock in the warehouses.
+    masters: soft("master SKUs", null as MasterData | null, () => loadMasterData(supabase)),
+    inventory: soft("inventory", null as InventoryData | null, () => loadInventory(supabase)),
   };
 }
 type Loaders = ReturnType<typeof startLoaders>;
@@ -160,6 +165,24 @@ async function ordersBase(L: Loaders) {
     activeTotal: cards.reduce((n, c) => n + c.active, 0),
     tomorrowTotal: cards.reduce((n, c) => n + c.tomorrow, 0),
   };
+}
+
+/**
+ * The top movers, ranked the way the Forecasting tab ranks them by default: products, each with all its SKUs' sales
+ * added up and its stock from the VR Prime inventory. One listing with no units of its own (LINT1 on 11 Dec 2026) is
+ * then not "out of stock" while the product has tens of thousands in the warehouses. Without the product list or the
+ * inventory it falls back to one row per SKU with Flipkart's listing stock.
+ */
+export function moverRows(forecast: ForecastRaw[], days: number, masters: MasterData | null, inventory: InventoryData | null) {
+  if (!masters || !inventory || !inventory.stock.length || !masters.products.length) return topMovers(buildRows(forecast, days, false), 5).filter((r) => r.f30 > 0);
+  const removed = new Set(masters.removed);
+  const raw = removed.size ? forecast.filter((r) => !removed.has(r.sku)) : forecast;
+  const { byProduct } = inventoryByProduct(inventory.stock, masters.products);
+  const grouped = buildMasterGroups(raw, days, masterLookup(masterRows(masters)), null, new Set(), masterKits(masters), byProduct);
+  return topMovers(
+    [...grouped.groups.map((g) => ({ ...g.total, title: `${g.children.length} ${g.children.length === 1 ? "SKU" : "SKUs"}` })), ...grouped.unmapped],
+    5,
+  ).filter((r) => r.f30 > 0);
 }
 
 /** The stock desk (slow): days of cover, the forecast, selling SKUs with no stock, and orders waiting where stock is 0. */
@@ -405,8 +428,8 @@ export async function startDeck(user: SessionUser): Promise<DeckParts> {
   });
 
   // ---- Movers -----------------------------------------------------------------------------------------------------
-  const movers = sb.then((s) => {
-    const moversRows = topMovers(buildRows(s.forecast, s.cover?.days ?? 0, false), 5).filter((r) => r.f30 > 0);
+  const movers = Promise.all([sb, L.masters, L.inventory]).then(([s, masters, inventory]) => {
+    const moversRows = moverRows(s.forecast, s.cover?.days ?? 0, masters, inventory);
     const topF30 = Math.max(...moversRows.map((m) => m.f30), 1);
     return { movers: moversRows.map((m) => ({ sku: m.sku, title: m.title, f30: m.f30, rate: m.rate, cover: m.cover, share: m.f30 / topF30 })), moversDays: s.cover?.days ?? 0 };
   });

@@ -3,7 +3,7 @@
 import { revalidatePath } from "next/cache";
 import { z } from "zod";
 import { adsReportKind, daysBetween, fsnCoverage, readAdsCampaignReport, readAdsDailyReport } from "@/lib/ads-report";
-import { canManage, getActiveUser } from "@/lib/auth";
+import { canManage, getActiveUser, isOwner } from "@/lib/auth";
 import { createClient } from "@/lib/supabase/server";
 import type { ActionResult } from "@/lib/types";
 import { dbError, NOT_SIGNED_IN } from "@/server/action-helpers";
@@ -244,4 +244,25 @@ export async function setAdNegative(campaignId: unknown, term: unknown, status: 
   if (error) return dbError(error, "save the negative keyword");
   revalidatePath("/ads/desk");
   return { ok: true, message: st === "added" ? "Marked as added" : st === "ignored" ? "Ignored" : "Back to the list" };
+}
+
+/**
+ * Wipes everything the Ads Desk holds (daily spend, SKU scans, search terms, keywords, placements, negative-keyword
+ * decisions, the campaign log and tracked SKUs) so the desk starts again from the next sync. Owner only, and only when
+ * the word ERASE was typed; the database checks the owner again.
+ */
+export async function eraseAdsData(confirm: unknown): Promise<ActionResult> {
+  try {
+    const user = await getActiveUser();
+    if (!user) return NOT_SIGNED_IN;
+    if (!isOwner(user)) return { ok: false, message: "Only the owner can erase the ads data." };
+    if (confirm !== "ERASE") return { ok: false, message: "Type ERASE to confirm." };
+    const db = (await createClient()) as unknown as Loose;
+    const { error } = await db.rpc("ads_erase_all", {});
+    if (error) return dbError(error, "erase the ads data");
+    revalidatePath("/ads/desk");
+    return { ok: true, message: "All ads data erased. The desk starts again from the next sync." };
+  } finally {
+    clearShortCache();
+  }
 }

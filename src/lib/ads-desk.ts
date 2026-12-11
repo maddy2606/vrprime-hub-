@@ -284,3 +284,39 @@ export function weekdays(daily: DailyRow[], from: string, to: string, s: DeskSet
   });
   return [...out.slice(1), out[0]];
 }
+
+// ---- Start ads: listings worth advertising -----------------------------------------------------------------------------
+
+/** A listing counts for "Start ads" when its rating is above this. */
+export const START_MIN_RATING = 4.5;
+
+export type StartRow = { sku: string; title: string; url: string | null; least: number; units: number; rating: number | null; ratings: number; ratedOn: string | null; running: boolean; spend: number };
+export type StartList = {
+  /** The stock sync the list was made from, and how many warehouses a listing must have stock in. */
+  day: string | null;
+  warehouses: number;
+  /** In stock in every warehouse and rated above 4.5: ads already running first, then the best rated. */
+  rows: StartRow[];
+  /** In stock in every warehouse, but the rating is 4.5 or lower, or was never read. */
+  lowRated: number;
+  unrated: number;
+  ratedOn: string | null;
+};
+
+/**
+ * Turns `ads_start_candidates`' answer (every listing with stock in all warehouses) into the "Start ads" list. A listing
+ * has ads running when the newest SKU report shows spend on it.
+ */
+export function startAds(raw: unknown, fsn: FsnRow[]): StartList {
+  const d = (raw ?? {}) as Record<string, unknown>;
+  const spend = new Map<string, number>();
+  for (const r of fsn) spend.set(r.sku.toUpperCase(), (spend.get(r.sku.toUpperCase()) ?? 0) + r.spend);
+  const all: StartRow[] = arr(d.rows).map((r) => {
+    const sku = String(r[0]);
+    const s = spend.get(sku.toUpperCase()) ?? 0;
+    return { sku, title: String(r[1] ?? ""), url: typeof r[2] === "string" && r[2].startsWith("https://") ? r[2] : null, least: N(r[3]), units: N(r[4]), rating: r[5] == null ? null : N(r[5]), ratings: N(r[6]), ratedOn: r[7] ? String(r[7]) : null, running: s > 0, spend: s };
+  });
+  const rows = all.filter((r) => r.rating !== null && r.rating > START_MIN_RATING).sort((a, b) => Number(a.running) - Number(b.running) || (b.rating ?? 0) - (a.rating ?? 0) || b.ratings - a.ratings || a.sku.localeCompare(b.sku));
+  const dates = all.flatMap((r) => (r.ratedOn ? [r.ratedOn] : [])).sort();
+  return { day: d.day ? String(d.day) : null, warehouses: N(d.warehouses), rows, lowRated: all.filter((r) => r.rating !== null && r.rating <= START_MIN_RATING).length, unrated: all.filter((r) => r.rating === null).length, ratedOn: dates.at(-1) ?? null };
+}

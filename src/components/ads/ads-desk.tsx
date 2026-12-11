@@ -23,6 +23,7 @@ import {
   spikes as spikeRows,
   START_MIN_RATING,
   startAds,
+  syncJobs,
   total,
   VERDICTS,
   weekdays as weekdayRows,
@@ -237,7 +238,7 @@ const nameCell = (title: string, sub?: string) => (
 const SELLER_HUB = "https://seller.flipkart.com";
 const SELLER_HUB_REPORTS = `${SELLER_HUB}/index.html#dashboard/ads/reports/others`;
 
-function SyncButton() {
+function SyncButton({ today }: { today: string }) {
   const router = useRouter();
   const toast = useToast();
   const [busy, setBusy] = useState<string | null>(null);
@@ -245,6 +246,16 @@ function SyncButton() {
   // The Seller Hub tab this page opened, and the hand-overs already taken from it.
   const sellerHub = useRef<Window | null>(null);
   const taken = useRef(new Set<string>());
+  // A one-click sync in progress: its id, and the timer that gives up when Seller Hub never answers.
+  const auto = useRef<{ id: string; timer: number; ping: number } | null>(null);
+  const endAuto = (close: boolean) => {
+    if (auto.current) {
+      window.clearTimeout(auto.current.timer);
+      window.clearInterval(auto.current.ping);
+    }
+    auto.current = null;
+    if (close) sellerHub.current?.close();
+  };
   const sync = async (files: File[]) => {
     const done: string[] = [];
     try {
@@ -291,17 +302,45 @@ function SyncButton() {
   // Reports handed over by the Seller Hub tab opened with "Connect Seller Hub" (the scheduled sync): only from that tab,
   // only from Seller Hub's own address, and each hand-over once. They go through the same Sync as files chosen by hand.
   const syncRef = useRef(sync);
+  const toastRef = useRef(toast);
   useEffect(() => {
     syncRef.current = sync;
+    toastRef.current = toast;
   });
   useEffect(() => {
     const onMessage = (e: MessageEvent) => {
       if (e.origin !== SELLER_HUB || !sellerHub.current || e.source !== sellerHub.current) return;
-      const d = e.data as { type?: unknown; id?: unknown; files?: unknown } | null;
-      if (!d || d.type !== "vrprime-ads-reports" || typeof d.id !== "string" || !Array.isArray(d.files)) return;
+      const d = e.data as { type?: unknown; id?: unknown; files?: unknown; text?: unknown; failed?: unknown } | null;
+      if (!d) return;
+      // The VRPRIME Ads Sync extension in that tab: ready, working, or stuck.
+      const run = auto.current;
+      if (d.type === "vrprime-ads-ready") {
+        if (!run) return setLast((l) => l ?? "Seller Hub connected");
+        const jobs = syncJobs(today);
+        if (jobs) sellerHub.current.postMessage({ type: "vrprime-ads-go", id: run.id, jobs }, SELLER_HUB);
+        return;
+      }
+      if (d.type === "vrprime-ads-progress" && run && d.id === run.id && typeof d.text === "string") {
+        // It answered, so stop waiting for it; a download can take a while.
+        window.clearTimeout(run.timer);
+        window.clearInterval(run.ping);
+        return setBusy(d.text.slice(0, 80));
+      }
+      if (d.type === "vrprime-ads-error" && run && d.id === run.id) {
+        endAuto(false);
+        setBusy(null);
+        toastRef.current.result({ ok: false, message: typeof d.text === "string" ? d.text.slice(0, 400) : "Seller Hub could not give the reports." });
+        return;
+      }
+      if (d.type !== "vrprime-ads-reports" || typeof d.id !== "string" || !Array.isArray(d.files)) return;
       sellerHub.current.postMessage({ type: "vrprime-ads-ack", id: d.id }, SELLER_HUB);
       if (taken.current.has(d.id)) return;
       taken.current.add(d.id);
+      if (run && d.id === run.id) {
+        const failed = Array.isArray(d.failed) ? d.failed.filter((x): x is string => typeof x === "string").slice(0, 5) : [];
+        if (failed.length) toastRef.current.result({ ok: false, message: `Seller Hub did not give: ${failed.join(", ")}. The rest is being synced.` });
+        endAuto(true);
+      }
       const files = (d.files as { name?: unknown; blob?: unknown }[])
         .filter((f) => f && typeof f.name === "string" && f.blob instanceof Blob)
         .slice(0, 12)
@@ -310,7 +349,25 @@ function SyncButton() {
     };
     window.addEventListener("message", onMessage);
     return () => window.removeEventListener("message", onMessage);
-  }, []);
+  }, [today]);
+
+  /** One click: opens Seller Hub, where the VRPRIME Ads Sync extension downloads the reports and hands them back. */
+  const syncNow = () => {
+    if (!syncJobs(today)) return void toast.result({ ok: false, message: "There is no finished day to sync yet. Flipkart's numbers for today and yesterday are still filling in." });
+    endAuto(false);
+    const tab = window.open(SELLER_HUB_REPORTS, "vrprime-seller-hub");
+    if (!tab) return void toast.result({ ok: false, message: "Chrome blocked the Seller Hub tab. Allow pop-ups for hub.vrprime.in and press Sync reports again." });
+    sellerHub.current = tab;
+    setBusy("Waiting for Seller Hub…");
+    // A tab that was already open under that name says "ready" only when asked, so keep asking until it answers.
+    const ping = window.setInterval(() => tab.postMessage({ type: "vrprime-ads-ping", id: "ping" }, SELLER_HUB), 1500);
+    const timer = window.setTimeout(() => {
+      endAuto(false);
+      setBusy(null);
+      toast.result({ ok: false, message: "Seller Hub did not answer. Check that the VRPRIME Ads Sync extension is on in this Chrome and that Seller Hub is signed in, or use Upload files." });
+    }, 45_000);
+    auto.current = { id: `sync-${Date.now()}-${Math.random().toString(36).slice(2, 8)}`, timer, ping };
+  };
 
   return (
     <>
@@ -326,14 +383,18 @@ function SyncButton() {
       disabled={Boolean(busy)}
       title="Opens Seller Hub's ads reports in a new tab, so reports downloaded there can be handed to this page"
       onClick={() => {
+        endAuto(false);
         sellerHub.current = window.open(SELLER_HUB_REPORTS, "vrprime-seller-hub");
       }}
     >
       Connect Seller Hub
     </button>
-    <label className={buttonClass("primary", busy ? "pointer-events-none opacity-70" : "cursor-pointer")} title="Upload the Seller Hub ads reports (any of the four, several at once)">
+    <button type="button" id="desk-sync-now" className={buttonClass("primary")} disabled={Boolean(busy)} title="Fetches the ads reports from Seller Hub and loads them here (needs the VRPRIME Ads Sync extension in this Chrome)" onClick={syncNow}>
       <RefreshIcon className={`h-4 w-4 ${busy ? "animate-spin" : ""}`} />
       {busy ?? "Sync reports"}
+    </button>
+    <label className={`g-btn g-btn-ghost focus-ring t-caption ${busy ? "pointer-events-none opacity-70" : "cursor-pointer"}`} title="Upload ads reports downloaded from Seller Hub by hand (any of the five, several at once)">
+      Upload files
       <input
         id="desk-sync-files"
         type="file"
@@ -447,7 +508,7 @@ export function AdsDesk({ raw, start, today, canErase = false }: { raw: unknown;
             ))}
           </select>
         ) : null}
-        <SyncButton />
+        <SyncButton today={today} />
       </div>
     </header>
   );

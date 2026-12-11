@@ -512,6 +512,19 @@ sales, or ROI under 3.5), the average daily spend scan by scan, the campaign log
   search terms, keywords, placements, negative-keyword decisions, the campaign log and tracked SKUs. Ratings stay.
 - Migration `20261211090000_ads_start_and_erase.sql`.
 
+### One-click sync (the VRPRIME Ads Sync extension)
+
+- **Sync reports** on the Ads Desk opens Seller Hub's ads reports page in a tab named `vrprime-seller-hub`. The Chrome
+  extension in `extension/vrprime-ads-sync` runs only in that tab: it tells the desk it is ready, the desk answers with the
+  dates to fetch (`syncJobs` in `src/lib/ads-desk.ts`: up to the day before yesterday, never before `ADS_START`), the
+  extension downloads the five PLA reports with Seller Hub's own download request and hands the files back, and the desk
+  saves them and closes the tab. Messages only pass between `hub.vrprime.in` and the tab it opened.
+- **Install once per Chrome**: chrome://extensions → Developer mode → Load unpacked → the `extension/vrprime-ads-sync` folder.
+- The extension repeats requests Seller Hub made itself. If it says a report is unknown, download that report once by hand
+  in the Seller Hub tab; it remembers the request from then on (browser storage key `vrads_templates`).
+- **Connect Seller Hub** only opens that tab (the scheduled sync uses it) and shows "Seller Hub connected" when the
+  extension answers. **Upload files** is the old way: choose report files downloaded by hand.
+
 ## The Review tracker
 
 **Review tracker** (`/reviews`, owner and admin) counts the written reviews (not star ratings) on every link of Aman's priority

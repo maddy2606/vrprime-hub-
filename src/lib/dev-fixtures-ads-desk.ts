@@ -58,3 +58,18 @@ export function fakeAdsDesk(): unknown {
     neg: [["FAKECAMP0003", "fake cheap polish", "ignored"]],
   };
 }
+
+/** What `ads_start_candidates` answers: listings with stock in all five warehouses, some rated, one already advertised. */
+export function fakeAdsStart(): unknown {
+  return {
+    day: "2026-11-11",
+    warehouses: 5,
+    rows: [
+      ["FAKE_SPRAY_1", "FAKE Car Polish 250ml | Scratch Remover and Shine", "https://www.flipkart.com/fake-car-polish/p/itm0001", 42, 610, 4.7, 2301, "2026-11-11"],
+      ["FAKE_RUST_1", "FAKE Rust Remover Spray 500ml", "https://www.flipkart.com/fake-rust-remover/p/itm0002", 18, 240, 4.6, 812, "2026-11-11"],
+      ["FAKE_GLASS_2", "FAKE Glass Cleaner, pack of 2", "https://www.flipkart.com/fake-glass-cleaner/p/itm0003", 9, 130, 4.6, 96, "2026-11-11"],
+      ["FAKE_RAT_3", "FAKE Rat Repellent Spray for Cars, Home & Engine Bay", "https://www.flipkart.com/fake-rat-repellent/p/itm0004", 30, 400, 4.3, 1279, "2026-11-11"],
+      ["FAKE_CLOTH_6", "FAKE Microfibre Cloth, pack of 6", "https://www.flipkart.com/fake-microfibre/p/itm0005", 55, 900, null, null, null],
+    ],
+  };
+}

@@ -5,7 +5,7 @@ import { createContext, useContext, useEffect, useMemo, useRef, useState, useTra
 import { MegaphoneIcon, RefreshIcon } from "@/components/icons";
 import { Sheet } from "@/components/shell/sheet";
 import { useToast } from "@/components/toast";
-import { buttonClass, IconBadge, Stat, StatStrip, TONE_TINT } from "@/components/ui";
+import { buttonClass, Chip, IconBadge, Stat, StatStrip, TONE_TINT } from "@/components/ui";
 import {
   campaigns as campaignRows,
   daySeries,
@@ -21,6 +21,8 @@ import {
   readDeskData,
   searchTerms as termRows,
   spikes as spikeRows,
+  START_MIN_RATING,
+  startAds,
   total,
   VERDICTS,
   weekdays as weekdayRows,
@@ -29,10 +31,11 @@ import {
   type NegStatus,
   type RangePreset,
   type Result,
+  type StartList,
   type Verdict,
 } from "@/lib/ads-desk";
 import { adsFileKind, readAdsTermReport } from "@/lib/ads-report";
-import { saveAdTerms, setAdNegative, syncAdsReport } from "@/server/actions/ads";
+import { eraseAdsData, saveAdTerms, setAdNegative, syncAdsReport } from "@/server/actions/ads";
 
 // ---- Formatting ---------------------------------------------------------------------------------------------------------
 
@@ -350,7 +353,7 @@ function SyncButton() {
 
 // ---- The page ------------------------------------------------------------------------------------------------------------
 
-type Tab = "overview" | "campaigns" | "products" | "terms" | "keywords" | "negatives" | "weekdays";
+type Tab = "overview" | "start" | "campaigns" | "products" | "terms" | "keywords" | "negatives" | "weekdays";
 type Basis = "campaigns" | "products" | "terms" | "keywords";
 const PRESETS: [RangePreset, string][] = [
   ["10x", "Last 10 days, without today and yesterday"],
@@ -395,7 +398,7 @@ function Row({ title, sub, right, onClick, children }: { title: ReactNode; sub?:
   );
 }
 
-export function AdsDesk({ raw, today }: { raw: unknown; today: string }) {
+export function AdsDesk({ raw, start, today, canErase = false }: { raw: unknown; start?: unknown; today: string; canErase?: boolean }) {
   const router = useRouter();
   const toast = useToast();
   const [, startTransition] = useTransition();
@@ -416,6 +419,7 @@ export function AdsDesk({ raw, today }: { raw: unknown; today: string }) {
   const negs = useMemo(() => (data.st ? negativeRows(data.st.rows, data.neg, S) : []), [data]);
   const places = useMemo(() => (data.pl ? placementRows(data.pl.rows, S) : []), [data]);
   const ppLeaks = useMemo(() => (data.pl ? productPageLeaks(data.pl.rows, S) : []), [data]);
+  const startList = useMemo(() => startAds(start, data.fsn?.rows ?? []), [start, data]);
   const filterOf = (k: string) => filters[k] ?? "all";
   const setFilter = (k: string) => (v: Verdict | "all") => setFilters((f) => ({ ...f, [k]: v }));
   const goTo = (t: Tab, v?: Verdict) => {
@@ -455,6 +459,7 @@ export function AdsDesk({ raw, today }: { raw: unknown; today: string }) {
         <Panel title="Start by syncing the reports" sub="Seller Hub → Ads → Reports → Other Reports → PLA">
           <Note>Download the Consolidated Daily, Consolidated FSN, Search Term, Keyword and Placement Performance reports for the same dates, then press Sync reports and choose all the files.</Note>
         </Panel>
+        <StartAdsPanel list={startList} adsPeriod={null} />
       </div>
     );
   }
@@ -511,6 +516,7 @@ export function AdsDesk({ raw, today }: { raw: unknown; today: string }) {
 
   const TABS: [Tab, string, number | null][] = [
     ["overview", "Overview", null],
+    ["start", "Start ads", startList.rows.filter((r) => !r.running).length],
     ["campaigns", "Campaigns", camps.length],
     ["products", "Products", prods.length],
     ["terms", "Search terms", terms.length],
@@ -798,6 +804,8 @@ export function AdsDesk({ raw, today }: { raw: unknown; today: string }) {
         </Panel>
       ) : null}
 
+      {tab === "start" ? <StartAdsPanel list={startList} adsPeriod={data.fsn ? span(data.fsn.from, data.fsn.to) : null} /> : null}
+
       {tab === "products" ? (
         <Panel title="Products" sub={data.fsn ? `SKU report · ${span(data.fsn.from, data.fsn.to)}` : undefined}>
           {data.fsn ? (
@@ -896,12 +904,110 @@ export function AdsDesk({ raw, today }: { raw: unknown; today: string }) {
         </Panel>
       ) : null}
 
+      {canErase ? <EraseAds /> : null}
+
       <CampaignSheet cid={open} onClose={() => setOpen(null)} data={data} camps={camps} kws={kws} from={range.from} to={range.to} min={range.min} max={range.max} />
     </div>
   );
 }
 
 // ---- Negative keywords ---------------------------------------------------------------------------------------------------
+
+/**
+ * Listings worth starting ads on: stock in every warehouse and a rating above 4.5. The ones with no ads yet come first;
+ * a listing the newest SKU report shows spend on is marked green as already running.
+ */
+function StartAdsPanel({ list, adsPeriod }: { list: StartList; adsPeriod: string | null }) {
+  const fresh = list.rows.filter((r) => !r.running).length;
+  const left = [list.lowRated ? `${n0(list.lowRated)} rated ${START_MIN_RATING} or lower` : "", list.unrated ? `${n0(list.unrated)} with no rating read yet` : ""].filter(Boolean).join(" and ");
+  const sub = `Stock in all ${list.warehouses || 5} warehouses${list.day ? ` on ${dm(list.day)}` : ""} and rated above ${START_MIN_RATING}★${list.ratedOn ? ` · ratings read ${dm(list.ratedOn)}` : ""}`;
+  return (
+    <Panel title="Start ads on these" sub={sub}>
+      {list.rows.length ? (
+        <>
+          <p className="t-caption mb-3">
+            {fresh ? `${n0(fresh)} ${fresh === 1 ? "listing has" : "listings have"} no ads yet.` : "Every listing here already has ads."} Green means ads are already running{adsPeriod ? ` (spend in the SKU report, ${adsPeriod})` : ""}.
+          </p>
+          {list.rows.map((r) => {
+            const right = (
+              <>
+                {r.running ? <Chip tone="ok">Ads running</Chip> : <Chip tone="accent">Start ads</Chip>}
+                <span className="mt-1 text-muted">{r.running ? `${inr(r.spend)} spent` : `${n0(r.units)} units in stock`}</span>
+              </>
+            );
+            const detail = `${r.rating?.toFixed(1)}★ from ${n0(r.ratings)} ${r.ratings === 1 ? "rating" : "ratings"} · least in a warehouse ${n0(r.least)}`;
+            const title = (
+              <>
+                {r.sku}
+                {r.url ? (
+                  <a href={r.url} target="_blank" rel="noreferrer" className="focus-ring ml-2 text-[13px] font-normal text-accent underline-offset-2 hover:underline">
+                    Open listing
+                  </a>
+                ) : null}
+              </>
+            );
+            return (
+              <ToneCtx.Provider key={r.sku} value={r.running ? "ok" : null}>
+                <Row title={title} sub={r.title || undefined} right={right}>
+                  <span className="item-row-detail">{detail}</span>
+                </Row>
+              </ToneCtx.Provider>
+            );
+          })}
+        </>
+      ) : (
+        <Note>
+          {list.day
+            ? list.unrated && !list.lowRated && !list.ratedOn
+              ? "Ratings have not been read yet. The scheduled ads sync reads them from each listing's page; the list fills in after its next run."
+              : `No listing has stock in all ${list.warehouses || 5} warehouses and a rating above ${START_MIN_RATING}★ right now.`
+            : "Stock has not been synced yet, so there is nothing to suggest."}
+        </Note>
+      )}
+      {left ? <p className="t-caption mt-3">Left out, though in stock everywhere: {left}.</p> : null}
+    </Panel>
+  );
+}
+
+/** Owner only: wipes all ads data so the desk starts again from the next sync. Nothing happens until ERASE is typed. */
+function EraseAds() {
+  const router = useRouter();
+  const toast = useToast();
+  const [open, setOpen] = useState(false);
+  const [word, setWord] = useState("");
+  const [busy, startBusy] = useTransition();
+  const run = () =>
+    startBusy(async () => {
+      if (toast.result(await eraseAdsData(word))) {
+        setOpen(false);
+        setWord("");
+        router.refresh();
+      }
+    });
+  return (
+    <section className="span-12 mt-2" aria-label="Erase ads data">
+      {open ? (
+        <div className="sp-card g-pad flex flex-wrap items-end gap-3">
+          <div className="min-w-0 flex-1 basis-[280px]">
+            <h2 className="t-card-title tone-head tone-bad">Erase all ads data</h2>
+            <p className="t-caption mt-1 pl-[13px]">Deletes daily spend, products, search terms, keywords, placements, the negative keywords you marked, the campaign log and tracked SKUs. It cannot be undone. Type ERASE to confirm.</p>
+          </div>
+          <input id="desk-erase-word" aria-label="Type ERASE to confirm" className="input w-[140px]" value={word} onChange={(e) => setWord(e.target.value)} autoComplete="off" disabled={busy} />
+          <button id="desk-erase-run" type="button" className={buttonClass("danger")} disabled={busy || word !== "ERASE"} onClick={run}>
+            {busy ? "Erasing…" : "Erase everything"}
+          </button>
+          <button type="button" className={buttonClass("secondary")} disabled={busy} onClick={() => (setOpen(false), setWord(""))}>
+            Cancel
+          </button>
+        </div>
+      ) : (
+        <button id="desk-erase-open" type="button" className="g-btn g-btn-ghost focus-ring t-caption" onClick={() => setOpen(true)}>
+          Erase all ads data…
+        </button>
+      )}
+    </section>
+  );
+}
 
 function NegativesPanel({ negs, state, setState, mark, period, onCopied }: { negs: ReturnType<typeof negativeRows>; state: { cid: string; status: NegStatus }; setState: (s: { cid: string; status: NegStatus }) => void; mark: (cid: string, term: string, status: NegStatus) => void; period: string | null; onCopied: (n: number) => void }) {
   if (!period) return <Panel title="Negative keywords"><Note>Sync the Search Term report. Candidates are search terms that spent money and sold nothing, or sold at a very poor ROI.</Note></Panel>;

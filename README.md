@@ -500,6 +500,18 @@ sales, or ROI under 3.5), the average daily spend scan by scan, the campaign log
   One policy per table lets owner and admin through and nobody else. `20261021091000_ads_tracker_first_scan.sql` loads the first
   scan (21 Sep to 19 Oct 2026), the 32 tracked SKUs and their 33 campaigns; it is safe to run twice.
 
+### Start ads, ratings and erasing
+
+- **Start ads** (a tab of the Ads Desk) lists every active listing with stock in all five warehouses at the latest stock
+  sync and a star rating above 4.5. Listings with no ads come first; one the newest SKU report shows spend on is marked
+  green ("Ads running"). The arithmetic is `startAds` in `src/lib/ads-desk.ts`.
+- **Ratings** are not in any Seller Hub report. The scheduled ads sync reads them in the owner's Chrome from each listing's
+  page (`"aggregateRating":{"ratingValue":…,"ratingCount":…}`): `GET /api/ads/ratings` gives the listings to read,
+  `POST /api/ads/ratings` saves `{"ratings": [{"sku", "rating", "ratings"}]}` into `ad_listing_ratings`.
+- **Erase all ads data** (bottom of the desk, owner only, type ERASE) calls `ads_erase_all()`: daily spend, SKU scans,
+  search terms, keywords, placements, negative-keyword decisions, the campaign log and tracked SKUs. Ratings stay.
+- Migration `20261211090000_ads_start_and_erase.sql`.
+
 ## The Review tracker
 
 **Review tracker** (`/reviews`, owner and admin) counts the written reviews (not star ratings) on every link of Aman's priority

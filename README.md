@@ -512,6 +512,16 @@ sales, or ROI under 3.5), the average daily spend scan by scan, the campaign log
   search terms, keywords, placements, negative-keyword decisions, the campaign log and tracked SKUs. Ratings stay.
 - Migration `20261211090000_ads_start_and_erase.sql`.
 
+### Not ready for ads yet
+
+Under the Start ads list, every other active listing is graded by how far it is from the rule (`improve` in
+`src/lib/ads-desk.ts`): one point per warehouse without stock, and for the rating 1 (4.3 to 4.5), 2 (4.0 to 4.2, or no
+rating read) or 3 (under 4.0). 1 point is **Close** (yellow), 2 is **Far** (orange), 3 or more is **Long way off** (red).
+Each row says what would make it green: which warehouses to send stock to, and about how many 5★ ratings in a row would
+lift the rating above 4.5. `ads_start_candidates()` returns every active listing the latest stock sync saw
+(migration `20261212090000_ads_start_all_listings.sql`); ratings are read only for listings with stock in 3 or more
+warehouses.
+
 ### One-click sync (the VRPRIME Ads Sync extension)
 
 - **Sync reports** on the Ads Desk opens Seller Hub's ads reports page in a tab named `vrprime-seller-hub`. The Chrome

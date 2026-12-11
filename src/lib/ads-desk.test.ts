@@ -111,25 +111,39 @@ test("placements: page order, short names, and product-page leaks under break-ev
   assert.deepEqual(productPageLeaks(rows, S).map((x) => [x.cid, x.roi]), [["A", 2]], "B spent under ₹150 there");
 });
 
-test("start ads: rated above 4.5 only, not yet advertised first, and what was left out is counted", async () => {
-  const { startAds } = await import("./ads-desk.ts");
+test("start ads: ready listings, and the rest graded by how far they are with what to fix", async () => {
+  const { startAds, fiveStarsNeeded } = await import("./ads-desk.ts");
   const list = startAds(
     {
       day: "2026-12-11",
       warehouses: 5,
       rows: [
-        ["A1", "Polish", "https://www.flipkart.com/a/p/itm1", 12, 300, 4.7, 900, "2026-12-11"],
-        ["B2", "Spray", "https://www.flipkart.com/b/p/itm2", 3, 40, 4.6, 120, "2026-12-08"],
-        ["C3", "Cloth", null, 9, 90, 4.5, 80, "2026-12-11"],
-        ["D4", "Brush", "javascript:x", 5, 50, null, null, null],
+        ["A1", "Polish", "https://www.flipkart.com/a/p/itm1", 12, 300, 4.7, 900, "2026-12-11", 5, []],
+        ["B2", "Spray", "https://www.flipkart.com/b/p/itm2", 3, 40, 4.6, 120, "2026-12-08", 5, []],
+        ["C3", "Cloth", null, 9, 90, 4.5, 80, "2026-12-11", 5, []],
+        ["D4", "Brush", "javascript:x", 5, 50, null, null, null, 5, []],
+        ["E5", "Wax", null, 4, 70, 4.8, 60, "2026-12-11", 4, ["Kolkata"]],
+        ["F6", "Foam", null, 2, 30, 4.4, 10, "2026-12-11", 4, ["Delhi"]],
+        ["G7", "Mop", null, 0, 0, 3.8, 200, "2026-12-11", 0, ["Bangalore", "Bhiwandi", "Delhi", "Kolkata", "Lucknow"]],
       ],
     },
     [{ sku: "a1", cid: "C", name: "C", spend: 250, views: 1, clicks: 1, units: 0, rev: 0 }],
   );
   assert.deepEqual(list.rows.map((r) => [r.sku, r.running, r.rating]), [["B2", false, 4.6], ["A1", true, 4.7]], "4.5 itself is not above 4.5");
-  assert.deepEqual([list.lowRated, list.unrated, list.ratedOn, list.day, list.warehouses], [1, 1, "2026-12-11", "2026-12-11", 5]);
-  assert.equal(list.rows[1].spend, 250);
-  assert.deepEqual(startAds(null, []), { day: null, warehouses: 0, rows: [], lowRated: 0, unrated: 0, ratedOn: null });
+  assert.deepEqual(list.improve.map((r) => [r.sku, r.level, r.points]), [["C3", "close", 1], ["E5", "close", 1], ["D4", "far", 2], ["F6", "far", 2], ["G7", "off", 8]]);
+  const tips = Object.fromEntries(list.improve.map((r) => [r.sku, r.tips]));
+  assert.match(tips.E5[0], /Send stock to Kolkata \(in stock in 4 of 5\)/);
+  assert.match(tips.C3[0], /Rating 4\.5★ from 80: needs to be above 4\.5★, about 1 more 5★ rating in a row\.$/);
+  assert.equal(tips.F6.length, 2);
+  assert.match(tips.G7[0], /No stock in any warehouse/);
+  assert.match(tips.G7[1], /Read the 1★ and 2★ reviews/);
+  assert.match(tips.D4[0], /No rating read yet/);
+  assert.equal(fiveStarsNeeded(4.4, 10), 3, "44 stars from 10: three 5-star ratings make 59 from 13, 4.54");
+  assert.equal(fiveStarsNeeded(4.6, 10), 0);
+  assert.deepEqual([list.ratedOn, list.day, list.warehouses], ["2026-12-11", "2026-12-11", 5]);
+  // An answer from before the per-warehouse columns: every row is in stock everywhere.
+  assert.deepEqual(startAds({ warehouses: 5, rows: [["A1", "x", null, 1, 5, 4.9, 3, "2026-12-11"]] }, []).rows.map((r) => r.inStock), [5]);
+  assert.deepEqual(startAds(null, []), { day: null, warehouses: 0, rows: [], improve: [], ratedOn: null });
 });
 
 test("one-click sync asks for days up to the day before yesterday, never before the fresh start", async () => {

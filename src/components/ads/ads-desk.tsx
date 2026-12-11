@@ -1,7 +1,7 @@
 "use client";
 
 import { useRouter } from "next/navigation";
-import { createContext, useContext, useEffect, useMemo, useRef, useState, useTransition, type ReactNode } from "react";
+import { createContext, useContext, useEffect, useMemo, useRef, useState, useTransition, type CSSProperties, type ReactNode } from "react";
 import { MegaphoneIcon, RefreshIcon } from "@/components/icons";
 import { Sheet } from "@/components/shell/sheet";
 import { useToast } from "@/components/toast";
@@ -29,6 +29,7 @@ import {
   weekdays as weekdayRows,
   type CampaignRow,
   type DeskData,
+  type ImproveLevel,
   type NegStatus,
   type RangePreset,
   type Result,
@@ -976,56 +977,128 @@ export function AdsDesk({ raw, start, today, canErase = false }: { raw: unknown;
 
 /**
  * Listings worth starting ads on: stock in every warehouse and a rating above 4.5. The ones with no ads yet come first;
- * a listing the newest SKU report shows spend on is marked green as already running.
+ * a listing the newest SKU report shows spend on is marked green as already running. Below it, every other active
+ * listing with what keeps it out: yellow is one step away, orange two, red further.
  */
 function StartAdsPanel({ list, adsPeriod }: { list: StartList; adsPeriod: string | null }) {
   const fresh = list.rows.filter((r) => !r.running).length;
-  const left = [list.lowRated ? `${n0(list.lowRated)} rated ${START_MIN_RATING} or lower` : "", list.unrated ? `${n0(list.unrated)} with no rating read yet` : ""].filter(Boolean).join(" and ");
   const sub = `Stock in all ${list.warehouses || 5} warehouses${list.day ? ` on ${dm(list.day)}` : ""} and rated above ${START_MIN_RATING}★${list.ratedOn ? ` · ratings read ${dm(list.ratedOn)}` : ""}`;
   return (
-    <Panel title="Start ads on these" sub={sub}>
-      {list.rows.length ? (
+    <>
+      <Panel title="Start ads on these" sub={sub}>
+        {list.rows.length ? (
+          <>
+            <p className="t-caption mb-3">
+              {fresh ? `${n0(fresh)} ${fresh === 1 ? "listing has" : "listings have"} no ads yet.` : "Every listing here already has ads."} Green means ads are already running{adsPeriod ? ` (spend in the SKU report, ${adsPeriod})` : ""}.
+            </p>
+            {list.rows.map((r) => {
+              const right = (
+                <>
+                  {r.running ? <Chip tone="ok">Ads running</Chip> : <Chip tone="accent">Start ads</Chip>}
+                  <span className="mt-1 text-muted">{r.running ? `${inr(r.spend)} spent` : `${n0(r.units)} units in stock`}</span>
+                </>
+              );
+              return (
+                <ToneCtx.Provider key={r.sku} value={r.running ? "ok" : null}>
+                  <Row title={<ListingTitle sku={r.sku} url={r.url} />} sub={r.title || undefined} right={right}>
+                    <span className="item-row-detail">{`${r.rating?.toFixed(1)}★ from ${n0(r.ratings)} ${r.ratings === 1 ? "rating" : "ratings"} · least in a warehouse ${n0(r.least)}`}</span>
+                  </Row>
+                </ToneCtx.Provider>
+              );
+            })}
+          </>
+        ) : (
+          <Note>{list.day ? `No listing has stock in all ${list.warehouses || 5} warehouses and a rating above ${START_MIN_RATING}★ right now.` : "Stock has not been synced yet, so there is nothing to suggest."}</Note>
+        )}
+      </Panel>
+      {list.improve.length ? <NotReadyPanel list={list} /> : null}
+    </>
+  );
+}
+
+const ListingTitle = ({ sku, url }: { sku: string; url: string | null }) => (
+  <>
+    {sku}
+    {url ? (
+      <a href={url} target="_blank" rel="noreferrer" className="focus-ring ml-2 text-[13px] font-normal text-accent underline-offset-2 hover:underline">
+        Open listing
+      </a>
+    ) : null}
+  </>
+);
+
+/** Yellow, orange and red for "close", "far" and "a long way off". Orange sits between the theme's warn and bad. */
+const ORANGE = "color-mix(in srgb, var(--warn-mark) 50%, var(--bad))";
+const LEVELS: { level: ImproveLevel; label: string; hint: string; color: string }[] = [
+  { level: "close", label: "Close", hint: "one step from ads", color: "var(--warn-mark)" },
+  { level: "far", label: "Far", hint: "two steps away", color: ORANGE },
+  { level: "off", label: "Long way off", hint: "three or more", color: "var(--bad)" },
+];
+
+/** Listings that do not meet the "Start ads" rule yet, graded by how far they are, each with what would make it green. */
+function NotReadyPanel({ list }: { list: StartList }) {
+  const [level, setLevel] = useState<ImproveLevel>("close");
+  const [q, setQ] = useState("");
+  const [shown, setShown] = useState(25);
+  const counts = (l: ImproveLevel) => list.improve.filter((r) => r.level === l).length;
+  const needle = q.trim().toLowerCase();
+  const rows = list.improve.filter((r) => r.level === level && (!needle || r.sku.toLowerCase().includes(needle) || r.title.toLowerCase().includes(needle)));
+  const info = LEVELS.find((l) => l.level === level) ?? LEVELS[0];
+  return (
+    <Panel title="Not ready for ads yet" sub={`What each listing needs to turn green: stock in all ${list.warehouses || 5} warehouses and a rating above ${START_MIN_RATING}★. One step is one warehouse without stock, or a rating just under the mark.`}>
+      <div className="mb-3 flex flex-wrap items-center gap-2">
+        {LEVELS.map((l) => (
+          <button
+            key={l.level}
+            type="button"
+            aria-pressed={level === l.level}
+            onClick={() => (setLevel(l.level), setShown(25))}
+            className={`g-btn g-btn-ghost focus-ring gap-2 rounded-full ${level === l.level ? "bg-accent-soft" : ""}`}
+            title={l.hint}
+          >
+            <span aria-hidden className="inline-block h-2.5 w-2.5 rounded-full" style={{ background: l.color }} />
+            {l.label}
+            <span className="seg-count">{n0(counts(l.level))}</span>
+          </button>
+        ))}
+        <input type="search" aria-label="Search SKU or title" placeholder="Search SKU or title" className="input ml-auto w-[220px] max-w-full" value={q} onChange={(e) => (setQ(e.target.value), setShown(25))} />
+      </div>
+      {rows.length ? (
         <>
-          <p className="t-caption mb-3">
-            {fresh ? `${n0(fresh)} ${fresh === 1 ? "listing has" : "listings have"} no ads yet.` : "Every listing here already has ads."} Green means ads are already running{adsPeriod ? ` (spend in the SKU report, ${adsPeriod})` : ""}.
-          </p>
-          {list.rows.map((r) => {
-            const right = (
-              <>
-                {r.running ? <Chip tone="ok">Ads running</Chip> : <Chip tone="accent">Start ads</Chip>}
-                <span className="mt-1 text-muted">{r.running ? `${inr(r.spend)} spent` : `${n0(r.units)} units in stock`}</span>
-              </>
-            );
-            const detail = `${r.rating?.toFixed(1)}★ from ${n0(r.ratings)} ${r.ratings === 1 ? "rating" : "ratings"} · least in a warehouse ${n0(r.least)}`;
-            const title = (
-              <>
-                {r.sku}
-                {r.url ? (
-                  <a href={r.url} target="_blank" rel="noreferrer" className="focus-ring ml-2 text-[13px] font-normal text-accent underline-offset-2 hover:underline">
-                    Open listing
-                  </a>
-                ) : null}
-              </>
-            );
-            return (
-              <ToneCtx.Provider key={r.sku} value={r.running ? "ok" : null}>
-                <Row title={title} sub={r.title || undefined} right={right}>
-                  <span className="item-row-detail">{detail}</span>
-                </Row>
-              </ToneCtx.Provider>
-            );
-          })}
+          <ToneCtx.Provider value={level === "off" ? "bad" : "warn"}>
+            {rows.slice(0, shown).map((r) => (
+              <Row
+                key={r.sku}
+                title={<ListingTitle sku={r.sku} url={r.url} />}
+                sub={r.title || undefined}
+                right={
+                  <>
+                    <span className="g-chip" style={{ "--tone": info.color, "--tone-soft": `color-mix(in srgb, ${info.color} 16%, transparent)` } as CSSProperties}>
+                      {info.label}
+                    </span>
+                    <span className="mt-1 text-muted">
+                      {r.rating === null ? "no rating" : `${r.rating.toFixed(1)}★`} · {r.inStock}/{list.warehouses || 5} warehouses
+                    </span>
+                  </>
+                }
+              >
+                {r.tips.map((t) => (
+                  <span key={t} className="item-row-detail !whitespace-normal">
+                    → {t}
+                  </span>
+                ))}
+              </Row>
+            ))}
+          </ToneCtx.Provider>
+          {rows.length > shown ? (
+            <button type="button" className="g-btn g-btn-ghost focus-ring t-caption mt-2" onClick={() => setShown((n) => n + 50)}>
+              Show more ({n0(rows.length - shown)} left)
+            </button>
+          ) : null}
         </>
       ) : (
-        <Note>
-          {list.day
-            ? list.unrated && !list.lowRated && !list.ratedOn
-              ? "Ratings have not been read yet. The scheduled ads sync reads them from each listing's page; the list fills in after its next run."
-              : `No listing has stock in all ${list.warehouses || 5} warehouses and a rating above ${START_MIN_RATING}★ right now.`
-            : "Stock has not been synced yet, so there is nothing to suggest."}
-        </Note>
+        <Note>{needle ? "No listing here matches the search." : `No listing is ${info.label.toLowerCase()} right now.`}</Note>
       )}
-      {left ? <p className="t-caption mt-3">Left out, though in stock everywhere: {left}.</p> : null}
     </Panel>
   );
 }

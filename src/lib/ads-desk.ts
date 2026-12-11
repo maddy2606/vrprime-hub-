@@ -320,3 +320,21 @@ export function startAds(raw: unknown, fsn: FsnRow[]): StartList {
   const dates = all.flatMap((r) => (r.ratedOn ? [r.ratedOn] : [])).sort();
   return { day: d.day ? String(d.day) : null, warehouses: N(d.warehouses), rows, lowRated: all.filter((r) => r.rating !== null && r.rating <= START_MIN_RATING).length, unrated: all.filter((r) => r.rating === null).length, ratedOn: dates.at(-1) ?? null };
 }
+
+// ---- One-click sync: which dates to ask Seller Hub for ---------------------------------------------------------------
+
+/** The desk was wiped on 11 Dec 2026 and starts again from this day; nothing earlier is synced. */
+export const ADS_START = "2026-12-09";
+
+/**
+ * The reports one sync asks for, as [kind, from, to]: everything ends the day before yesterday (today and yesterday are
+ * still filling in on Flipkart), the daily report goes back up to 31 days and the others up to 10. Null before there is
+ * a finished day to ask for.
+ */
+export function syncJobs(today: string): [string, string, string][] | null {
+  const to = addDays(today, -2);
+  if (to < ADS_START) return null;
+  const later = (a: string, b: string) => (a > b ? a : b);
+  const from = later(ADS_START, addDays(to, -9));
+  return [["daily", later(ADS_START, addDays(to, -30)), to], ...["fsn", "st", "kw", "pl"].map((k): [string, string, string] => [k, from, to])];
+}

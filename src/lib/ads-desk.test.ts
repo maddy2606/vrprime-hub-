@@ -131,3 +131,12 @@ test("start ads: rated above 4.5 only, not yet advertised first, and what was le
   assert.equal(list.rows[1].spend, 250);
   assert.deepEqual(startAds(null, []), { day: null, warehouses: 0, rows: [], lowRated: 0, unrated: 0, ratedOn: null });
 });
+
+test("one-click sync asks for days up to the day before yesterday, never before the fresh start", async () => {
+  const { syncJobs } = await import("./ads-desk.ts");
+  assert.equal(syncJobs("2026-12-10"), null, "8 Dec is before the start");
+  assert.deepEqual(syncJobs("2026-12-11"), [["daily", "2026-12-09", "2026-12-09"], ["fsn", "2026-12-09", "2026-12-09"], ["st", "2026-12-09", "2026-12-09"], ["kw", "2026-12-09", "2026-12-09"], ["pl", "2026-12-09", "2026-12-09"]]);
+  const feb = syncJobs("2027-02-20")!;
+  assert.deepEqual(feb[0], ["daily", "2027-01-19", "2027-02-18"]);
+  assert.deepEqual(feb[1], ["fsn", "2027-02-09", "2027-02-18"]);
+});

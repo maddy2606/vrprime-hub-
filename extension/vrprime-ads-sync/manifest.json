@@ -1,0 +1,14 @@
+{
+  "manifest_version": 3,
+  "name": "VRPRIME Ads Sync",
+  "version": "1.0.0",
+  "description": "Lets the Ads Desk on hub.vrprime.in fetch the Flipkart Ads (PLA) reports from Seller Hub with one click. Read-only: it only downloads reports.",
+  "content_scripts": [
+    {
+      "matches": ["https://seller.flipkart.com/*"],
+      "js": ["seller-hub.js"],
+      "run_at": "document_start",
+      "world": "MAIN"
+    }
+  ]
+}

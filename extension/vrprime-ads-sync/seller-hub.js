@@ -45,23 +45,34 @@
 
   // Seller Hub's own download request carries the headers it must be sent with. They are kept in this tab's memory only
   // and used only for requests back to Seller Hub. Each report downloaded by hand here also teaches the request to repeat.
-  const pageFetch = window.fetch;
+  // Seller Hub replaces window.fetch with its own wrapper while it loads, so the watcher is put on top of whatever is
+  // there now: when the tab opens, when it has loaded, and again just before a download is started.
+  let pageFetch = window.fetch;
   let headers = null;
-  window.fetch = function (input, init) {
-    try {
-      const url = String((input && input.url) || input);
-      if (url.includes("/fed-ads/download") && init && init.headers) {
-        headers = init.headers;
-        if (typeof init.body === "string") {
-          const kind = kindOf(JSON.parse(init.body));
-          if (kind) localStorage.setItem(STORE, JSON.stringify({ ...templates(), [kind]: init.body }));
+  function watch() {
+    if (window.fetch && window.fetch.__vrprimeAdsSync) return;
+    const inner = window.fetch;
+    pageFetch = inner;
+    const watched = function (input, init) {
+      try {
+        const url = String((input && input.url) || input);
+        if (url.includes("/fed-ads/download") && init && init.headers) {
+          headers = init.headers;
+          if (typeof init.body === "string") {
+            const kind = kindOf(JSON.parse(init.body));
+            if (kind) localStorage.setItem(STORE, JSON.stringify({ ...templates(), [kind]: init.body }));
+          }
         }
+      } catch {
+        // Never get in the page's way.
       }
-    } catch {
-      // Never get in the page's way.
-    }
-    return pageFetch.apply(this, arguments);
-  };
+      return inner.apply(this, arguments);
+    };
+    watched.__vrprimeAdsSync = true;
+    window.fetch = watched;
+  }
+  watch();
+  window.addEventListener("load", watch);
 
   let working = false;
   let acked = null;
@@ -80,6 +91,8 @@
       if (!button) await sleep(500);
     }
     if (!button) return fail("Seller Hub's ads reports page did not open. Sign in to Seller Hub in this browser, then press Sync reports again.");
+    watch();
+    headers = null;
     button.click();
     for (let i = 0; i < 60 && !headers; i++) await sleep(250);
     if (!headers) return fail("Seller Hub did not start a download. Open Ads → Reports → Other Reports there and try again.");
@@ -113,7 +126,7 @@
     const d = e.data;
     if (!d || typeof d.id !== "string") return;
     if (d.type === "vrprime-ads-ack") acked = d.id;
-    if (d.type === "vrprime-ads-ping" && !working) say({ type: "vrprime-ads-ready", version: "1.0.0" });
+    if (d.type === "vrprime-ads-ping" && !working) say({ type: "vrprime-ads-ready", version: "1.0.1" });
     if (d.type !== "vrprime-ads-go" || working || !Array.isArray(d.jobs)) return;
     const jobs = d.jobs.filter((j) => Array.isArray(j) && NAMES[j[0]] && DAY.test(j[1]) && DAY.test(j[2]) && j[1] <= j[2]).slice(0, 5);
     if (!jobs.length) return;
@@ -124,7 +137,7 @@
   // Tell the Ads Desk this tab is ready, until it answers or half a minute has gone by.
   (async () => {
     for (let i = 0; i < 20 && !working; i++) {
-      say({ type: "vrprime-ads-ready", version: "1.0.0" });
+      say({ type: "vrprime-ads-ready", version: "1.0.1" });
       await sleep(1500);
     }
   })();

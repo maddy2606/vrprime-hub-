@@ -103,6 +103,7 @@ export function fakeTeam(): TeamData {
       return { day: d, orders: all[d] ?? 0 };
     }),
     noOrders: false,
+    ordersFailed: false,
     monthLabel: new Date(`${today.slice(0, 8)}01T00:00:00Z`).toLocaleDateString("en-IN", { month: "long", year: "numeric", timeZone: "UTC" }),
   };
 }

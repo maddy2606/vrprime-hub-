@@ -110,6 +110,11 @@ export type TeamData = {
   suggestions: Suggestion[];
   /** True when there is no order history at all yet. */
   noOrders: boolean;
+  /**
+   * True when the order figures (orders per day, or the late orders) could not be read just now. The page still opens
+   * with the team, attendance and pay; every order figure on it is then left out rather than shown as zero.
+   */
+  ordersFailed: boolean;
   monthLabel: string;
 };
 
@@ -193,7 +198,11 @@ export async function loadTeam(user: SessionUser, db: Loose, requestedDay: strin
   for (const [where, r] of [["warehouses", whRes], ["staff", staffRes], ["pay", payRes], ["attendance", markRes], ["settings", setRes], ["advances", moneyRes]] as const) {
     if (r.error) fail(where, r.error);
   }
-  if (loadRes.error) fail("order load", loadRes.error);
+  // The order figures are the heavy part and the one the small database sometimes cancels. Without them the page still
+  // opens: the team, attendance and pay do not depend on them.
+  const ordersFailed = Boolean(loadRes.error || lateRes.error);
+  if (loadRes.error) logError("team order load", loadRes.error);
+  if (lateRes.error) logError("team late orders", lateRes.error);
 
   const settings = readSettings((setRes.data ?? []) as { key: string; value: unknown }[]);
 
@@ -204,7 +213,7 @@ export async function loadTeam(user: SessionUser, db: Loose, requestedDay: strin
     (m): StaffMoneyEntry => ({ id: m.id, staffId: m.staff_id, kind: m.kind, day: m.day, amount: Number(m.amount), note: m.note }),
   );
   const marks = (markRes.data ?? []) as { staff_id: string; day: string; status: AttendanceStatus }[];
-  const orders = (Array.isArray(loadRes.data) ? loadRes.data : []) as OrderRow[];
+  const orders = (!ordersFailed && Array.isArray(loadRes.data) ? loadRes.data : []) as OrderRow[];
 
   const mStart = monthStart(day);
   const mEnd = monthEnd(day);
@@ -244,7 +253,7 @@ export async function loadTeam(user: SessionUser, db: Loose, requestedDay: strin
   const windowStart = shiftDay(today, -14);
   const lateBy = new Map<string, number>();
   const lateSeen = new Set<string>();
-  for (const r of (lateRes.data ?? []) as { warehouse_id: string | null; shipment_key: string }[]) {
+  for (const r of (ordersFailed ? [] : (lateRes.data ?? [])) as { warehouse_id: string | null; shipment_key: string }[]) {
     // One count per shipment, as the Command Deck counts them.
     if (!r.warehouse_id || lateSeen.has(`${r.warehouse_id}|${r.shipment_key}`)) continue;
     lateSeen.add(`${r.warehouse_id}|${r.shipment_key}`);
@@ -307,9 +316,12 @@ export async function loadTeam(user: SessionUser, db: Loose, requestedDay: strin
     return { day: d, orders: allPlaced[d] ?? 0 };
   });
 
-  const suggestions = teamSuggestions(
-    views.map((v) => ({ name: v.name, staff: v.staff, comfortable: v.plan.comfortable, limit: v.plan.limit, days: v.pastDays.map((x) => x.orders), late: v.late, attendanceRate: v.plan.attendanceRate })),
-  );
+  // No suggestions without the order figures: "nothing stands out" would be said of days that were never read.
+  const suggestions = ordersFailed
+    ? []
+    : teamSuggestions(
+        views.map((v) => ({ name: v.name, staff: v.staff, comfortable: v.plan.comfortable, limit: v.plan.limit, days: v.pastDays.map((x) => x.orders), late: v.late, attendanceRate: v.plan.attendanceRate })),
+      );
 
   return {
     today,
@@ -326,6 +338,7 @@ export async function loadTeam(user: SessionUser, db: Loose, requestedDay: strin
     people,
     past,
     noOrders: Object.keys(allPlaced).length === 0,
+    ordersFailed,
     monthLabel: new Date(`${mStart}T00:00:00Z`).toLocaleDateString("en-IN", { month: "long", year: "numeric", timeZone: "UTC" }),
   };
 }

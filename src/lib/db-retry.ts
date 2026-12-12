@@ -3,7 +3,8 @@
 // The database is small (the free Nano size) and now and then stalls for a few seconds. Every query running then
 // passes the 8-second limit and is cancelled (Postgres code 57014), and the page that asked shows "Could not load this
 // screen", although the same query a moment later takes a fraction of a second. A cancelled statement is rolled back
-// whole, so asking again is safe, even for a call that writes.
+// whole, so asking again is safe, even for a call that writes. The second try waits a moment first, so a stall that is
+// still going when the first try is cancelled has time to pass.
 
 /** Postgres "canceling statement due to statement timeout". */
 export const STATEMENT_TIMEOUT = "57014";
@@ -25,10 +26,10 @@ export function canResend(init?: RequestInit): boolean {
 }
 
 /**
- * Runs `call`; when the database cancelled the query for taking too long, waits `waitMs` and runs it once more.
+ * Runs `call`; when the database cancelled the query for taking too long, waits `waitMs` (1.5 seconds unless told otherwise) and runs it once more.
  * Any other answer, good or bad, is returned as it is.
  */
-export async function retryOnStatementTimeout(call: () => Promise<Response>, onRetry?: () => void, waitMs = 300): Promise<Response> {
+export async function retryOnStatementTimeout(call: () => Promise<Response>, onRetry?: () => void, waitMs = 1500): Promise<Response> {
   const first = await call();
   if (!(await isStatementTimeout(first))) return first;
   onRetry?.();

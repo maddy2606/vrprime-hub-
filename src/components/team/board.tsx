@@ -1,6 +1,7 @@
 import Link from "next/link";
 import { AttendancePanel } from "@/components/team/attendance-panel";
 import { PeopleTable } from "@/components/team/people-table";
+import { ReloadButton } from "@/components/team/reload-button";
 import { TeamTools } from "@/components/team/team-tools";
 import { CapacityChart } from "@/components/signal/charts";
 import { UsersIcon } from "@/components/icons";
@@ -31,8 +32,10 @@ function Hero({ d }: { d: TeamData }) {
   const total = d.total.plan;
   const bad = d.suggestions.filter((x) => x.tone === "bad").length;
   const warn = d.suggestions.filter((x) => x.tone === "warn").length;
-  const tone: "bad" | "warn" | "ok" = bad ? "bad" : warn ? "warn" : "ok";
-  const headline = bad
+  const tone: "bad" | "warn" | "ok" = d.ordersFailed ? "warn" : bad ? "bad" : warn ? "warn" : "ok";
+  const headline = d.ordersFailed
+    ? "The order figures did not load this time"
+    : bad
     ? `${bad} ${bad === 1 ? "thing needs" : "things need"} a look now`
     : warn
       ? "Busy days at some warehouses"
@@ -51,7 +54,14 @@ function Hero({ d }: { d: TeamData }) {
           Closing report
         </Link>
       </div>
-      <p className="t-caption mt-1">Last 14 days. Real orders only, no predictions. The suggestions below say what stands out.</p>
+      {d.ordersFailed ? (
+        <div role="status" className="sp-card tone-row tone-warn mt-3 flex flex-wrap items-center justify-between gap-3">
+          <span className="t-body">The team, attendance and pay are below. The orders per day and the late orders could not be read just now; they usually load on the next try.</span>
+          <ReloadButton />
+        </div>
+      ) : (
+        <p className="t-caption mt-1">Last 14 days. Real orders only, no predictions. The suggestions below say what stands out.</p>
+      )}
       <StatStrip className="mt-4" ariaLabel="The team in figures">
         <Stat label="People" value={d.total.staff} sub={total.attendanceRate === null ? "attendance not marked yet" : `${Math.round(total.attendanceRate * 100)}% turn up on average`} />
         <Stat
@@ -66,9 +76,13 @@ function Hero({ d }: { d: TeamData }) {
         <Stat
           label="Busiest day"
           value={busiest && busiest.orders > 0 ? formatNumber(busiest.orders) : "—"}
-          sub={busiest && busiest.orders > 0 ? `orders on ${formatDate(busiest.day, d.today)}` : "no orders saved yet"}
+          sub={d.ordersFailed ? "not loaded" : busiest && busiest.orders > 0 ? `orders on ${formatDate(busiest.day, d.today)}` : "no orders saved yet"}
         />
-        <Stat label="Today so far" value={formatNumber(d.allToday)} sub={d.allLate ? <span className="font-semibold text-bad">{formatNumber(d.allLate)} past dispatch time</span> : "orders placed"} />
+        {d.ordersFailed ? (
+          <Stat label="Today so far" value="—" sub="not loaded" />
+        ) : (
+          <Stat label="Today so far" value={formatNumber(d.allToday)} sub={d.allLate ? <span className="font-semibold text-bad">{formatNumber(d.allLate)} past dispatch time</span> : "orders placed"} />
+        )}
       </StatStrip>
     </section>
   );
@@ -99,7 +113,7 @@ function Suggestions({ d }: { d: TeamData }) {
   );
 }
 
-function WarehouseCard({ w, index }: { w: WarehouseView; index: number }) {
+function WarehouseCard({ w, index, ordersFailed }: { w: WarehouseView; index: number; ordersFailed: boolean }) {
   const p = w.plan;
   const week = w.pastDays.slice(-7);
   const status = p.staff === 0 ? null : worstOf(week);
@@ -115,6 +129,8 @@ function WarehouseCard({ w, index }: { w: WarehouseView; index: number }) {
         </h3>
         {status === null ? (
           <Chip tone="neutral">No people added</Chip>
+        ) : ordersFailed ? (
+          <Chip tone="neutral">Orders not loaded</Chip>
         ) : status === "ok" ? (
           <Chip tone="ok">Covered all week</Chip>
         ) : (
@@ -250,6 +266,8 @@ function DemandChart({ d }: { d: TeamData }) {
       </header>
       {d.total.staff === 0 ? (
         <p className="t-caption py-10 text-center">Add your team to see how orders compare with capacity.</p>
+      ) : d.ordersFailed ? (
+        <p className="t-caption py-10 text-center">The orders per day could not be read just now. Load the page again to see the chart.</p>
       ) : d.noOrders ? (
         <p className="t-caption py-10 text-center">No orders are saved yet. The chart starts once the first order run has finished.</p>
       ) : (
@@ -278,7 +296,7 @@ export function TeamBoard({ d }: { d: TeamData }) {
           <TeamTools warehouses={d.warehouses.map((w) => ({ id: w.id, name: w.name }))} settings={d.settings} />
         </section>
       ) : null}
-      <Suggestions d={d} />
+      {d.ordersFailed ? null : <Suggestions d={d} />}
       <div className="span-5 min-w-0">
         <AttendancePanel
           day={d.day}
@@ -290,10 +308,10 @@ export function TeamBoard({ d }: { d: TeamData }) {
       <DemandChart d={d} />
       <div className={`wh-row span-12 ${d.warehouses.length === 5 ? "n5" : ""}`} style={{ ["--n" as string]: d.warehouses.length }}>
         {d.warehouses.map((w, i) => (
-          <WarehouseCard key={w.id} w={w} index={i} />
+          <WarehouseCard key={w.id} w={w} index={i} ordersFailed={d.ordersFailed} />
         ))}
       </div>
-      <StatusGrid d={d} />
+      {d.ordersFailed ? null : <StatusGrid d={d} />}
       <div className="span-12 min-w-0">
         <PeopleTable
           monthLabel={d.monthLabel}

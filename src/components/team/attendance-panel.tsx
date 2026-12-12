@@ -1,6 +1,7 @@
 "use client";
 
 import Link from "next/link";
+import { useRouter } from "next/navigation";
 import { useOptimistic, useTransition } from "react";
 import { useToast } from "@/components/toast";
 import { buttonClass, Chip } from "@/components/ui";
@@ -24,7 +25,15 @@ const OPTIONS: { status: AttendanceStatus; label: string; on: string }[] = [
  */
 export function AttendancePanel({ day, today, warehouses, people }: { day: string; today: string; warehouses: Warehouse[]; people: Person[] }) {
   const toast = useToast();
+  const router = useRouter();
   const [pending, startTransition] = useTransition();
+  const [moving, startMove] = useTransition();
+  // The page shows the last 92 days (src/server/team-data.ts); the picker offers the same span.
+  const earliest = addDays(today, -92);
+  const goTo = (picked: string) => {
+    if (!/^\d{4}-\d{2}-\d{2}$/.test(picked) || picked === day || picked > today || picked < earliest) return;
+    startMove(() => router.push(picked === today ? "/team" : `/team?day=${picked}`));
+  };
   const [marks, setMark] = useOptimistic<Record<string, AttendanceStatus | null>, { id: string; status: AttendanceStatus | null }>(
     Object.fromEntries(people.map((p) => [p.id, p.status])),
     (cur, upd) => ({ ...cur, [upd.id]: upd.status }),
@@ -64,13 +73,26 @@ export function AttendancePanel({ day, today, warehouses, people }: { day: strin
   const prev = addDays(day, -1);
   const next = addDays(day, 1);
   return (
-    <section className="sp-card g-pad" aria-labelledby="att-title" aria-busy={pending}>
+    <section className="sp-card g-pad" aria-labelledby="att-title" aria-busy={pending || moving}>
       <header className="g-head flex flex-wrap items-center justify-between gap-3">
         <div>
           <h2 id="att-title" className="t-card-title">Attendance</h2>
           <p className="t-caption mt-1">{day === today ? "Today" : formatDate(day, today)} · mark who came in; planning uses this</p>
         </div>
-        <nav aria-label="Choose a day" className="flex items-center gap-1.5">
+        <nav aria-label="Choose a day" className="flex flex-wrap items-center gap-1.5">
+          {/* key: the box shows the page's day again after each move, also when a typed date was refused. */}
+          <input
+            key={day}
+            type="date"
+            className="input w-auto"
+            aria-label="Go to a date"
+            title={`Pick any day from ${formatDate(earliest, today)} to today`}
+            defaultValue={day}
+            min={earliest}
+            max={today}
+            disabled={moving}
+            onChange={(e) => goTo(e.target.value)}
+          />
           <Link prefetch={false} href={`/team?day=${prev}`} className={buttonClass("outline", "px-3")} aria-label="Previous day">
             ←
           </Link>
